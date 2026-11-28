@@ -88,7 +88,7 @@ export function SettingsPage({ status, info, onOpen, updates, settings, patchSet
       <Section title="OpenClaw">
         <li className="row">
           <Plug size={16} className="row__icon" aria-hidden="true" />
-          <div className="row__text"><strong>OpenClaw {badge(Boolean(status.claw?.ready), 'Ready', status.claw ? 'Not ready' : 'Checking', !status.claw)}</strong><span>{status.claw?.detail || 'Checking…'}{status.claw?.ready ? ` · default model ${status.claw.model?.replace('ollama/', '')}` : ''}</span></div>
+          <div className="row__text"><strong>OpenClaw {badge(Boolean(status.claw?.ready), 'Ready', status.claw ? 'Not ready' : 'Checking', !status.claw)}</strong><span>PockPock Agent hands it the steps that need commands, the browser, apps, skills or MCP servers. {status.claw?.detail || 'Checking…'}</span></div>
           <button type="button" className="button" onClick={() => void status.refreshClaw(true)}><RefreshCw size={13} /> Check</button>
         </li>
         <OpenClawBrowserRow onMessage={setMessage} />

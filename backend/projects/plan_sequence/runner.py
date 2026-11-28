@@ -44,6 +44,7 @@ from typing import Any, Callable
 from projects.agent_tools.registry import registered_tool_specs
 from projects.agent_tools.tool_retriever import estimate_tokens
 
+from . import openclaw_playbook
 from .capsule import build_capsule
 from .contracts import (
     MAX_STEP_RETRIES,
@@ -55,7 +56,7 @@ from .contracts import (
     StepResult,
     validate_sequence_plan,
 )
-from .verifier import missing_local_references, verify_done_condition
+from .verifier import missing_local_references, utf16_to_utf8, verify_done_condition
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,14 @@ def describe_done_condition(condition: object) -> str:
     return ""
 
 
+def _brief(step: object) -> list[str]:
+    """The planner's detailed instructions for a step, as prompt lines (none when it wrote none)."""
+    text = step.get("instructions") if isinstance(step, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return []
+    return ["", "How to do it (from the planner):", text.strip()]
+
+
 def build_step_prompt(
     *,
     task: str,
@@ -238,6 +247,7 @@ def build_step_prompt(
         "",
         f"Task: {task}",
         f"Step {step_id}: {goal}",
+        *_brief(step),
         "",
         "State capsule (pointers from earlier steps — re-read any file you "
         "need instead of trusting a summary for its contents):",
@@ -315,6 +325,7 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
         "",
         f"Whole task (for context): {task}",
         f"This step: {step.get('goal', '')}",
+        *_brief(step),
         "",
         "Results of earlier steps (re-read files instead of trusting this summary):",
         capsule_text.strip() if capsule_text and capsule_text.strip() else "(none)",
@@ -323,12 +334,24 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
     if done_when:
         lines.append(f"PockPock checks afterwards that {done_when}. Make sure that is true, with exactly that file name.")
     lines.append("Work in the current folder. Do not do the other steps of the plan.")
-    if sys.platform == "win32":
-        # Windows PowerShell's ">" writes UTF-16; PockPock reads it, but other programs often cannot.
-        lines.append("On Windows, save command output as UTF-8, for example: python script.py | Out-File -Encoding utf8 output.txt")
+    # The playbook (openclaw_playbook.py): how to use OpenClaw's tools without the failures seen in live runs
+    # (commands left running after 10 s, browser called directly instead of through dispatch_action, UTF-16 files).
+    step_text = f"{step.get('goal', '')} {step.get('instructions') or ''}"
+    lines += ["", openclaw_playbook.worker_notes(step_text, windows=sys.platform == "win32")]
     if retry:
         lines += ["", retry.strip()]
     return "\n".join(lines)
+
+
+def openclaw_retry(step: dict, detail: str, step_result: dict) -> str:
+    """The retry message for an OpenClaw step: what the check found, plus the playbook's fix for each known OpenClaw
+    failure in the attempt (its errors, its actions' results and its reply)."""
+    trace = " ".join([detail, *map(str, step_result.get("errors") or []), *(str(call.get("output") or "") for call in step_result.get("tool_calls") or [])])
+    fixes = openclaw_playbook.diagnose(trace)
+    text = retry_instruction(step, detail)
+    if fixes:
+        text += "\n\nWhat went wrong last time and how to fix it:\n" + "\n".join(f"- {fix}" for fix in fixes)
+    return text
 
 
 def _extract_values(tool_calls: list[dict]) -> dict[str, str]:
@@ -735,13 +758,16 @@ class SequenceRunner:
                     if OPENCLAW_STEP_TOOL in step.get("tools_allowed", []):
                         if self._delegate is None:
                             raise RuntimeError("OpenClaw is not available for this run, so this step cannot be carried out")
-                        retry = retry_instruction(step, last_detail) if attempts > 1 else ""
+                        retry = openclaw_retry(step, last_detail, step_result) if attempts > 1 else ""
                         openclaw_prompt = build_openclaw_prompt(task=task, step=step, capsule_text=capsule_text, retry=retry)
+                        step_started = time.time() - 2
                         step_result = await self._within_budget(
                             self._delegate(step=step, prompt=openclaw_prompt, run_id=run_id, attempt=attempts, waiting=self.waiting_for_user),
                             max(step_seconds, OPENCLAW_STEP_SECONDS),
                         )
                         call_arguments = []
+                        # Text files OpenClaw wrote as UTF-16 (PowerShell's ">") are rewritten as UTF-8.
+                        await asyncio.to_thread(utf16_to_utf8, workspace, step_started)
                         if step_result.get("errors") and not any(call.get("tool") != OPENCLAW_STEP_TOOL for call in step_result.get("tool_calls", [])):
                             # OpenClaw did not run at all: say why instead of "no command result recorded".
                             raise RuntimeError("; ".join(str(error) for error in step_result["errors"])[:300])

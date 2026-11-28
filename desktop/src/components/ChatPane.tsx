@@ -19,8 +19,8 @@ import { sendRunNote } from '../lib/engines'
 import { uid } from '../lib/api'
 import { computer } from '../lib/platform'
 import { AGENT_PERMISSION, CLAW_PERMISSION } from '../lib/permissions'
+import { AUTO_PLANNER, ONE_MODEL, plannerSetting } from '../lib/planning'
 
-const MAX_CLAW_CHARS = 16_000
 
 export type SendRequest = { prompt: string; attachments: Attachment[] }
 
@@ -60,16 +60,14 @@ function readinessError(engine: Engine, status: Status, settings: Settings, stat
     const cloudChat = engine === 'chat' && Boolean(state.cloud_models?.some((model) => model.name === settings.chatModel))
     if (!state.connected && !cloudChat) return 'Ollama is not running. Start it in Settings.'
   }
-  if (engine === 'openclaw') {
-    if (!status.claw?.ready) return status.claw?.detail ? `OpenClaw is not ready: ${status.claw.detail}` : 'OpenClaw is still being checked.'
-    if (!['full', 'full-auto'].includes(settings.clawPermission ?? 'ask') && !status.claw.plugin) return 'The PockPock permission plugin is not loaded in OpenClaw, so approvals cannot be enforced. Reinstall it or choose Full access.'
-  }
   return ''
 }
 
 export function ChatPane(props: Props) {
   const { session, running, status, settings, patchSettings, onSend, onStop, onChangeMessage, onChooseFolder, onOpenPage, pendingAttachments, setPendingAttachments, focusSignal, onRetry, onRetryFrom, onPatchMessage, smallerModel, onOpenServices, inspectorOpen, onToggleInspector } = props
-  const engine: Engine = settings.engine ?? 'agent'
+  // Two engines: Chat, and PockPock Agent, which commands OpenClaw for its steps. An OpenClaw choice saved by an
+  // earlier version is PockPock Agent.
+  const engine: Engine = settings.engine === 'chat' ? 'chat' : 'agent'
   const clawPermission = settings.clawPermission ?? 'ask'
   const agentPermission = settings.agentPermission ?? 'auto-review'
   const [draft, setDraft] = useState('')
@@ -162,21 +160,8 @@ export function ChatPane(props: Props) {
     if (link && engine !== 'chat' && await preview(link.url, undefined, !link.explicit)) { setDraft(''); return }
     // Right after launch the first status poll may not have returned yet; ask now instead.
     const state = status.state ?? (status.backend.phase === 'ready' ? await status.refreshState() : null)
-    // A not-ready engine may have come up since the last check (a sandbox loading its model, a
-    // gateway just started), so check again before refusing.
-    let fresh = status
-    if (engine === 'openclaw' && !status.claw?.ready) fresh = { ...status, claw: await status.refreshClaw(true) }
-    const problem = readinessError(engine, fresh, settings, state)
+    const problem = readinessError(engine, status, settings, state)
     if (problem) { setError(problem); return }
-    if (engine === 'openclaw' && pendingAttachments.some((file) => file.kind === 'image')) {
-      setError(`${ENGINE_LABEL[engine]} accepts text and documents only. Remove the image or switch to Chat.`)
-      return
-    }
-    const size = prompt.length + pendingAttachments.reduce((total, file) => total + (file.text?.length ?? 0) + 40, 0)
-    if (engine === 'openclaw' && size > MAX_CLAW_CHARS) {
-      setError(`${ENGINE_LABEL[engine]} messages are limited to ${MAX_CLAW_CHARS.toLocaleString()} characters including attached files.`)
-      return
-    }
     setDraft('')
     setAtBottom(true)
     await onSend({ prompt, attachments: pendingAttachments })
@@ -189,7 +174,6 @@ export function ChatPane(props: Props) {
   const chooseEngine = (next: Engine) => {
     patchSettings({ engine: next })
     setMenu(null)
-    if (next === 'openclaw' && !status.claw?.ready) void status.refreshClaw(true)
   }
 
   // Embedding models (nomic-embed-text, used for tool retrieval) cannot chat, so they are not offered.
@@ -198,21 +182,19 @@ export function ChatPane(props: Props) {
   const cloudModels = status.state?.cloud_models ?? []
   const cloudNames = new Set(cloudModels.map((model) => model.name))
   const cloudTitle = (name: string) => name.slice(name.indexOf('/') + 1)
-  const clawAll = status.claw?.models ?? []
   const chatModelKnown = settings.chatModel && settings.chatModel !== 'auto' && (models.includes(settings.chatModel) || cloudNames.has(settings.chatModel))
   const shortName = (name: string) => (cloudNames.has(name) ? cloudTitle(name) : name)
-  const modelLabel = engine === 'openclaw'
-    ? (settings.clawModel && clawAll.includes(settings.clawModel) ? shortName(settings.clawModel) : `${status.claw?.model?.replace('ollama/', '') || 'Default'}`)
-    : `${chatModelKnown ? shortName(settings.chatModel as string) : 'Smart route'}${engine === 'agent' && settings.agentPlanner ? ` · steps planned by ${shortName(settings.agentPlanner)}` : ''}`
+  const planner = plannerSetting(settings)
+  const plannerLabel = planner === AUTO_PLANNER ? ' · planned automatically' : planner === ONE_MODEL ? '' : ` · steps planned by ${shortName(planner)}`
+  const modelLabel = `${chatModelKnown ? shortName(settings.chatModel as string) : 'Smart route'}${engine === 'agent' ? plannerLabel : ''}`
   const folderName = settings.workspace?.split(/[\\/]/).filter(Boolean).at(-1)
-  const engineTone = engine === 'openclaw' ? (status.claw?.ready ? 'ok' : 'off') : (status.state?.connected ? 'ok' : 'off')
+  const engineTone = status.state?.connected ? 'ok' : 'off'
 
   const lastLive = Boolean(runningHere && lastReply && running?.messageId === lastReply.id)
-  const permissionTitle = engine === 'openclaw' ? CLAW_PERMISSION[clawPermission].title : engine === 'agent' ? AGENT_PERMISSION[agentPermission].title : ''
-  const riskyPermission = engine === 'openclaw' ? clawPermission === 'full' : engine === 'agent' && agentPermission === 'full-access'
+  const permissionTitle = engine === 'agent' ? AGENT_PERMISSION[agentPermission].title : ''
+  const riskyPermission = engine === 'agent' && agentPermission === 'full-access'
   const smaller = lastReply && lastLive && (lastReply.engine === 'chat' || lastReply.engine === 'agent') ? smallerModel(lastReply) : undefined
-  const ENGINES: Engine[] = ['chat', 'agent', 'openclaw']
-  const engineUnavailable = (item: Engine) => (item === 'openclaw' && status.claw ? !status.claw.available : false)
+  const ENGINES: Engine[] = ['chat', 'agent']
 
   return (
     <div className="chat">
@@ -223,8 +205,8 @@ export function ChatPane(props: Props) {
         </div>
         <div className="segmented" role="radiogroup" aria-label="Engine">
           {ENGINES.map((item) => (
-            <button key={item} type="button" role="radio" aria-checked={engine === item} className={engine === item ? 'is-active' : ''} disabled={busy || engineUnavailable(item)}
-              title={engineUnavailable(item) ? status.claw?.detail : undefined} onClick={() => chooseEngine(item)}>{ENGINE_LABEL[item]}</button>
+            <button key={item} type="button" role="radio" aria-checked={engine === item} className={engine === item ? 'is-active' : ''} disabled={busy}
+              onClick={() => chooseEngine(item)}>{ENGINE_LABEL[item]}</button>
           ))}
         </div>
         <button type="button" className={`button button--small${inspectorOpen ? ' is-pressed' : ''}`} aria-pressed={inspectorOpen} onClick={onToggleInspector} aria-label="Inspector" title="Context, files and terminal"><PanelRight size={14} /> <span className="chat__inspector-label">Inspector</span></button>
@@ -242,8 +224,7 @@ export function ChatPane(props: Props) {
             <div className="welcome">
               <h1>What are we building?</h1>
               <p>{engine === 'chat' ? 'Chat answers directly with the best local model.'
-                : engine === 'agent' ? 'PockPock Agent plans the task, shows you the plan, then runs its tools inside the task folder.'
-                  : `OpenClaw runs on this ${computer} with no sandbox, using your skills and MCP servers. The permission setting controls what it may do without asking.`}</p>
+                : `PockPock Agent picks a strong model to plan the task in checked steps and shows you the plan. It does each step with its own tools, or has OpenClaw run commands, the browser, apps, skills and MCP servers on this ${computer}.`}</p>
               <div className="welcome__tips">
                 <button type="button" onClick={() => { setDraft('Summarize the files in this folder and suggest what to work on next.'); inputRef.current?.focus() }}><Folder size={14} /> Explore the open folder</button>
                 <button type="button" onClick={() => { setDraft('Research '); inputRef.current?.focus() }}><Sparkles size={14} /> Research a topic</button>
@@ -289,7 +270,7 @@ export function ChatPane(props: Props) {
             <div className="composer__left">
               <PlusMenu menu={menu} onToggle={setMenu} busy={uploading} counts={status.counts ?? undefined} workspace={settings.workspace}
                 onAttach={() => fileRef.current?.click()} onImage={() => imageRef.current?.click()} onChooseFolder={onChooseFolder} onOpenPage={onOpenPage} />
-              <PermissionPicker menu={menu} onToggle={setMenu} engine={engine} settings={settings} status={status} patchSettings={patchSettings} />
+              <PermissionPicker menu={menu} onToggle={setMenu} engine={engine} settings={settings} patchSettings={patchSettings} />
             </div>
             <div className="composer__right">
               {noteMode && <span className="composer__note"><NotebookPen size={13} aria-hidden="true" /> Notes join at the next step</span>}

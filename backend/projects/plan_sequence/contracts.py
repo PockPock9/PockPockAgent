@@ -24,7 +24,7 @@ import re
 
 from typing import Annotated, Literal, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from projects.agent_tools.artifacts import TEXT_ARTIFACT_EXTENSIONS
 from projects.agent_tools.registry import registered_tool_contracts
@@ -41,6 +41,8 @@ MAX_STEPS = 15
 MAX_CAPSULE_TOKENS = 400
 MAX_STEP_RETRIES = 2
 MAX_TOOLS_PER_STEP = 3
+#: Longest step brief kept (SequenceStep.instructions); longer briefs are cut, not rejected.
+MAX_INSTRUCTIONS_CHARS = 1500
 SEQUENCE_CONTRACT_VERSION = 1
 
 #: The original request is always available to every step under this key.
@@ -122,6 +124,18 @@ class SequenceStep(BaseModel):
     inputs: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
         default_factory=list, max_length=10
     )
+    # The planner's detailed brief for the worker: exact commands, URLs, file names, what to report.
+    # Optional; an openclaw_agent step is sent it as its instructions. Over-long briefs are shortened, not
+    # rejected, so a thorough planner never loses its whole plan over one step.
+    instructions: str | None = None
+
+    @field_validator("instructions", mode="before")
+    @classmethod
+    def shorten_instructions(cls, value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text[:MAX_INSTRUCTIONS_CHARS].rstrip() or None
 
     @model_validator(mode="after")
     def validate_tools_unique(self):
@@ -277,6 +291,8 @@ def _office_step(step: dict) -> bool:
 
 
 _READ_TOOLS = ("read_project_file", "read_selected_file", "scrape_public_page", "search_project")
+# Tools that fetch from the web and save nothing in the folders a check looks at.
+_FETCH_ONLY_TOOLS = frozenset({"scrape_public_page", "search_public_site", "browse_public_page", "browser_action", "search_tools"})
 _WRITE_TOOLS = {"save_text_artifact", "create_office_document", "propose_project_patch", "propose_project_edit"}
 
 
@@ -363,10 +379,43 @@ def repair_requested_formats(raw: object, *, task: str) -> object:
         old_path = _step_path(spare)
         new_path = old_path[:old_path.rfind(".")] + ext
         spare["done_condition"]["path"] = new_path
-        if isinstance(spare.get("goal"), str):
-            spare["goal"] = spare["goal"].replace(old_path, new_path)
+        for field in ("goal", "instructions"):
+            if isinstance(spare.get(field), str):
+                spare[field] = spare[field].replace(old_path, new_path)
         produced.discard(old_path.lower()[old_path.rfind("."):])
         produced.add(ext)
+    return raw
+
+
+_NAMED_FOLDER = re.compile(
+    r"\b(?:in|into|inside|under)\s+(?:a\s+|the\s+|new\s+|its\s+own\s+)*(?:folder|directory|project folder)\s+"
+    r"(?:named|called)\s+[`'\"]?([A-Za-z0-9][A-Za-z0-9._-]{0,63})", re.I)
+
+
+def repair_named_folder(raw: object, *, task: str) -> object:
+    """When the request names the project's folder ("in a folder named wordcount"), every file check goes inside
+    it and OpenClaw steps are told to work there. A 27B planner put package.json at the top level instead of in
+    wordcount/ and the task's own check failed (live run 2026-11-28)."""
+    match = _NAMED_FOLDER.search(task or "")
+    if not match or not isinstance(raw, dict) or not isinstance(raw.get("steps"), list):
+        return raw
+    folder = match.group(1).rstrip(".")
+    prefix = folder.lower() + "/"
+    for step in raw["steps"]:
+        if not isinstance(step, dict):
+            continue
+        condition = step.get("done_condition")
+        if isinstance(condition, dict) and isinstance(condition.get("path"), str) and condition["path"].strip():
+            path = condition["path"].strip().replace("\\", "/").lstrip("./")
+            if not (path.lower() + "/").startswith(prefix) and not path.lower() == folder.lower():
+                condition["path"] = f"{folder}/{path}"
+                for field in ("goal", "instructions"):
+                    if isinstance(step.get(field), str):
+                        step[field] = re.sub(rf"(?<![\w/]){re.escape(path)}\b", f"{folder}/{path}", step[field])
+        if OPENCLAW_STEP_TOOL in (step.get("tools_allowed") or []):
+            note = f"Work inside the {folder} folder (pass workdir \"{folder}\" to exec; create it if it is missing)."
+            if note not in str(step.get("instructions") or ""):
+                step["instructions"] = f"{note} {step.get('instructions') or ''}".strip()
     return raw
 
 
@@ -417,7 +466,15 @@ def repair_plan_mistakes(raw: object, *, task: str, folder_open: bool, permissio
     for step in raw["steps"]:
         if not isinstance(step, dict):
             continue
+        # Budgets out of range are clamped, not rejected: a 27B planner gave a step 15 seconds and the whole plan
+        # failed validation twice (live run 2026-11-28).
+        for key, low, high in (("budget_seconds", 30, 900), ("budget_tokens", 500, 16000)):
+            value = step.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                step[key] = int(min(max(value, low), high))
         tools = [tool for tool in step.get("tools_allowed") or [] if isinstance(tool, str)]
+        # Plan in steps has no attached files: a file is read from the folder.
+        tools = list(dict.fromkeys("read_project_file" if tool == "read_selected_file" else tool for tool in tools))
         condition = step.get("done_condition") if isinstance(step.get("done_condition"), dict) else {}
         path = condition.get("path") if isinstance(condition.get("path"), str) else ""
         makes_image = path.lower().endswith(_IMAGE_SUFFIXES)
@@ -434,7 +491,11 @@ def repair_plan_mistakes(raw: object, *, task: str, folder_open: bool, permissio
         if not tools and condition.get("type") in ("file_exists", "file_contains") and path and not makes_image:
             tools = [write_tool]
         writes = any(tool in _WRITE_TOOLS for tool in tools)
-        if not writes and condition.get("type") == "file_contains" and path:
+        if tools and set(tools) <= _FETCH_ONLY_TOOLS and condition.get("type") in ("file_exists", "file_contains"):
+            # A step that only fetches web pages saves no file: its result travels in the capsule, so a file check
+            # could never pass (a scrape step was checked for node_lts_raw.html, live run 2026-11-28).
+            step["done_condition"] = {"type": "no_error"}
+        elif not writes and condition.get("type") == "file_contains" and path:
             step["done_condition"] = {**condition, "type": "file_exists", "pattern": None}
         if not tools:
             tools = ["list_project_files"] if folder_open else [write_tool]
