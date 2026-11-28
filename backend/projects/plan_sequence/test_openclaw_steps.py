@@ -38,6 +38,54 @@ class OpenClawStepRunnerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("file pubspec.yaml exists", prompts[1].lower().replace("the file ", "file "))
             self.assertEqual(len(chat.calls), 1, "the step model never ran the OpenClaw step")
 
+    async def test_a_new_project_folder_is_adopted(self):
+        # The owner's run (2026-11-28): "Initialize a Python project directory" made animexin_crawler/ and wrote
+        # requirements.txt there, while the check looked for requirements.txt in the task folder; it failed 3 times.
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            plan = _plan([
+                _step("setup", [OPENCLAW_STEP_TOOL], {"type": "file_exists", "path": "requirements.txt"}),
+                _step("script", [OPENCLAW_STEP_TOOL], {"type": "file_contains", "path": "crawler.py", "pattern": "requests"}, inputs=["setup"]),
+            ], task="Build a crawler for https://example.com")
+            prompts = []
+
+            async def delegate(*, step, prompt, run_id, attempt, waiting):
+                prompts.append((step["id"], prompt))
+                project = workspace / "animexin_crawler"
+                project.mkdir(exist_ok=True)
+                if step["id"] == "setup":
+                    (project / "requirements.txt").write_text("requests\n")
+                else:
+                    (project / "crawler.py").write_text("import requests\n")
+                return {"tool_calls": [{"tool": "openclaw:write", "ok": True}, {"tool": "openclaw_agent", "ok": True, "output": "done"}], "values": {}, "errors": []}
+
+            runner = SequenceRunner(chat=FakeChat([]), execute_tool=FakeTools(workspace), delegate=delegate)
+            result = await runner.run(plan, workspace=workspace, artifact_dir=workspace, run_id="r3", executor_model="qwen3.5:9b")
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual([step_id for step_id, _ in prompts], ["setup", "script"], "no step was retried")
+            self.assertIn('workdir "animexin_crawler"', prompts[1][1])
+
+    async def test_a_file_in_two_places_is_named_in_the_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            plan = _plan([
+                _step("a", ["list_project_files"], {"type": "no_error"}),
+                _step("setup", [OPENCLAW_STEP_TOOL], {"type": "file_exists", "path": "requirements.txt"}, inputs=["a"]),
+            ])
+            prompts = []
+
+            async def delegate(*, step, prompt, run_id, attempt, waiting):
+                prompts.append(prompt)
+                for name in ("one", "two"):
+                    (workspace / name).mkdir(exist_ok=True)
+                    (workspace / name / "requirements.txt").write_text("x\n")
+                return {"tool_calls": [{"tool": "openclaw_agent", "ok": True, "output": "done"}], "values": {}, "errors": []}
+
+            chat = FakeChat([{"content": "", "tool_calls": [{"name": "list_project_files", "arguments": {}}]}])
+            runner = SequenceRunner(chat=chat, execute_tool=FakeTools(workspace), delegate=delegate)
+            await runner.run(plan, workspace=workspace, artifact_dir=workspace, run_id="r4", executor_model="m")
+            self.assertIn("one/requirements.txt, two/requirements.txt", prompts[1])
+
     async def test_without_openclaw_the_step_fails_with_a_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
