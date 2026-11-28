@@ -108,6 +108,22 @@ class SessionTests(unittest.TestCase):
         self.assertNotEqual(first, step_session("a" * 32, "build"))
         self.assertRegex(step_session("b" * 32, "x" * 40), SESSION_ID)
 
+class EncodingTests(unittest.TestCase):
+    def test_utf16_files_from_a_step_become_utf8(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from projects.plan_sequence.verifier import utf16_to_utf8
+        folder = Path(tempfile.mkdtemp())
+        since = time.time() - 1
+        (folder / "status.txt").write_bytes("200\r\n".encode("utf-16"))
+        (folder / "node_modules").mkdir()
+        (folder / "node_modules" / "keep.txt").write_bytes("x".encode("utf-16"))
+        self.assertEqual(utf16_to_utf8(folder, since), ["status.txt"])
+        self.assertEqual((folder / "status.txt").read_bytes(), b"200\r\n")
+        self.assertEqual((folder / "node_modules" / "keep.txt").read_bytes()[:2], b"\xff\xfe")
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,7 +112,9 @@ ENTRIES: tuple[Entry, ...] = (
         "...} (returns a targetId), then {\"action\": \"snapshot\", \"targetId\": ..., \"query\": \"<words on the "
         "control>\"} to get element refs, then {\"action\": \"act\", \"targetId\": ..., \"kind\": \"click\" or "
         "\"type\", \"ref\": ..., \"text\": ...}. Refs go stale after the page changes: take a new snapshot before "
-        "the next act. Read a page with {\"action\": \"text\", \"targetId\": ..., \"maxChars\": 8000}. If a sign-in "
+        "the next act. Read a page's prose with {\"action\": \"text\", \"targetId\": ..., \"maxChars\": 8000}; text leaves "
+        "out headings, links and buttons, so read the title and headings from a snapshot (lines with role heading) "
+        "and copy them exactly. If a sign-in "
         "is needed, ask the user with ask_user to sign in in the browser window, then continue.",
     ),
     Entry(

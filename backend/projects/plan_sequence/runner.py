@@ -56,7 +56,7 @@ from .contracts import (
     StepResult,
     validate_sequence_plan,
 )
-from .verifier import missing_local_references, verify_done_condition
+from .verifier import missing_local_references, utf16_to_utf8, verify_done_condition
 
 logger = logging.getLogger(__name__)
 
@@ -760,11 +760,14 @@ class SequenceRunner:
                             raise RuntimeError("OpenClaw is not available for this run, so this step cannot be carried out")
                         retry = openclaw_retry(step, last_detail, step_result) if attempts > 1 else ""
                         openclaw_prompt = build_openclaw_prompt(task=task, step=step, capsule_text=capsule_text, retry=retry)
+                        step_started = time.time() - 2
                         step_result = await self._within_budget(
                             self._delegate(step=step, prompt=openclaw_prompt, run_id=run_id, attempt=attempts, waiting=self.waiting_for_user),
                             max(step_seconds, OPENCLAW_STEP_SECONDS),
                         )
                         call_arguments = []
+                        # Text files OpenClaw wrote as UTF-16 (PowerShell's ">") are rewritten as UTF-8.
+                        await asyncio.to_thread(utf16_to_utf8, workspace, step_started)
                         if step_result.get("errors") and not any(call.get("tool") != OPENCLAW_STEP_TOOL for call in step_result.get("tool_calls", [])):
                             # OpenClaw did not run at all: say why instead of "no command result recorded".
                             raise RuntimeError("; ".join(str(error) for error in step_result["errors"])[:300])

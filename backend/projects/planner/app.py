@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 import sys
 
@@ -21,7 +22,7 @@ from planner.routing import choose_candidate
 from projects.agent_tools import registered_tool_contracts
 from projects.model_router import ChatCompletionRequest, ModelProviderError, OllamaChatCompletionAdapter
 from projects.plan_sequence import openclaw_playbook
-from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, SEQUENCE_CONTRACT_VERSION, repair_artifact_tools, repair_empty_folder, repair_folder_writes, repair_plan_mistakes, repair_requested_formats, repair_read_tools, validate_sequence_plan
+from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, SEQUENCE_CONTRACT_VERSION, repair_artifact_tools, repair_empty_folder, repair_folder_writes, repair_named_folder, repair_plan_mistakes, repair_requested_formats, repair_read_tools, validate_sequence_plan
 from projects.plan_sequence.routing import choose_executor_model, choose_planner_model
 from projects.model_router.cloud import OpenAICompatibleAdapter, RoutingChatCompletionProvider
 
@@ -152,6 +153,22 @@ async def image_engine_running() -> bool:
         return bool(status.get("available"))
     except Exception:  # A failed probe never blocks planning; the tool reports a missing engine itself.
         return True
+
+
+BROWSER_RUNTIME_TOOLS = frozenset({"browse_public_page", "browser_action"})
+
+
+async def browser_runtime_running() -> bool:
+    """Whether PockPock's isolated browser service answers. Its tools are offered to the planner only then: a plan
+    gave a web step to browse_public_page while the service was stopped, and the step failed three times although
+    OpenClaw could fetch the page (live run 2026-11-28)."""
+    url = os.environ.get("POCKPOCK_BROWSER_AUTOMATION_URL", "http://127.0.0.1:8774").rstrip("/") + "/health"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+            async with session.get(url) as response:
+                return response.status < 500
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        return False
 
 
 MAX_STEP_DETAILS = 5
@@ -527,6 +544,29 @@ async def plan(payload: PlanRequest):
         raise HTTPException(status_code=502, detail=f"Planner service could not produce a usable plan: {err}") from err
 
 
+# Models that could not be loaded recently, so Automatic planning skips them at once instead of waiting for the
+# same crash again (2026-11-28: qwen3.6:35b-a3b crashed in Ollama's CUDA runner on every load on the owner's PC).
+UNLOADABLE_SECONDS = 30 * 60
+_UNLOADABLE: dict[str, float] = {}
+_LOAD_FAILURE = re.compile(r"model failed \(HTTP 5\d\d\)|llama-server|process has terminated|unable to load|failed to load|model runner|out of memory|CUDA error", re.I)
+
+
+def model_failed_to_load(error: HTTPException) -> bool:
+    """Whether a planner call failed because the model could not run (not a timeout, not bad JSON)."""
+    return not _is_timeout_failure(error) and bool(_LOAD_FAILURE.search(str(error.detail)))
+
+
+def unloadable_models() -> set[str]:
+    now = time.monotonic()
+    for name in [name for name, until in _UNLOADABLE.items() if until <= now]:
+        _UNLOADABLE.pop(name, None)
+    return set(_UNLOADABLE)
+
+
+def mark_unloadable(model: str) -> None:
+    _UNLOADABLE[model] = time.monotonic() + UNLOADABLE_SECONDS
+
+
 def requested_planner(payload: SequencePlanRequest) -> str | None:
     """The planner the request names. "auto" (PockPock Agent's default) names none, so routing picks the strongest
     installed model; without a planner_model the model doing the steps plans too (the one-model behaviour)."""
@@ -548,6 +588,10 @@ async def plan_sequence(payload: SequencePlanRequest):
     task = payload.task.strip()
     installed = set(dict.fromkeys(payload.capable_models))
     profiles = payload.model_profiles or None
+    automatic = requested_planner(payload) is None and payload.planner_model == "auto"
+    if automatic:
+        # Automatic planning never picks a model that just failed to load; a named planner is always tried.
+        installed = installed - unloadable_models() or installed
     try:
         planner_model, planner_reason = choose_planner_model(
             installed,
@@ -569,8 +613,15 @@ async def plan_sequence(payload: SequencePlanRequest):
     # The image tool is offered only when a local image engine runs: a 27B plan's hero-image step failed
     # three times with "No local image-generation engine is running" (live run 2026-11-27).
     image_available = await image_engine_running()
+    browser_available = await browser_runtime_running()
     folder_has_files = open_folder_has_files(payload.workspace_path)
-    tool_names = sorted(name for name in registered_tool_contracts() if image_available or name != "generate_local_image")
+    tool_names = sorted(
+        name for name in registered_tool_contracts()
+        if (image_available or name != "generate_local_image") and (browser_available or name not in BROWSER_RUNTIME_TOOLS)
+        # Plan in steps never has attached files (those tasks use the one-model plan), so the attachment reader is
+        # never offered: a plan used it to read a file in the folder and failed (live run 2026-11-28).
+        and name != "read_selected_file"
+    )
     # In Default permission OpenClaw asks the user before each action (its "ask" mode), so it is offered in every mode.
     openclaw = payload.openclaw_available
     if openclaw:
@@ -578,9 +629,25 @@ async def plan_sequence(payload: SequencePlanRequest):
     prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw, openclaw_capabilities=payload.openclaw_capabilities)
     timeout = planning_timeout(payload.model_profiles, planner_model)
     try:
-        raw = await _request_sequence_plan_json(
-            planner_model, [{"role": "user", "content": prompt}], timeout
-        )
+        try:
+            raw = await _request_sequence_plan_json(
+                planner_model, [{"role": "user", "content": prompt}], timeout
+            )
+        except HTTPException as err:
+            # Automatic planning: when the chosen model cannot be loaded, remember that and plan with the next one.
+            if not automatic or not model_failed_to_load(err):
+                raise
+            mark_unloadable(planner_model)
+            remaining = installed - {planner_model}
+            if not remaining:
+                raise
+            failed_model = planner_model
+            planner_model, planner_reason = choose_planner_model(remaining, preferred=None, fallback=payload.default_model, profiles=profiles)
+            planner_reason = f"{failed_model} could not be loaded ({str(err.detail)[:120]}); {planner_reason}"
+            timeout = planning_timeout(payload.model_profiles, planner_model)
+            raw = await _request_sequence_plan_json(
+                planner_model, [{"role": "user", "content": prompt}], timeout
+            )
     except ValueError as err:
         # The model returned malformed JSON or a non-object; there is no
         # previous JSON to show it, so no fix-up attempt is possible.
@@ -589,7 +656,7 @@ async def plan_sequence(payload: SequencePlanRequest):
             detail=f"Planner returned unusable JSON for the sequence plan: {err}",
         ) from err
     try:
-        validated = validate_sequence_plan(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), allowed_tools=set(tool_names))
+        validated = validate_sequence_plan(repair_named_folder(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), task=task), allowed_tools=set(tool_names))
     except ValueError as err:
         fixup_prompt = build_sequence_plan_fixup_prompt(str(err), raw, tool_names)
         try:
@@ -602,7 +669,7 @@ async def plan_sequence(payload: SequencePlanRequest):
                 detail=f"Planner returned unusable JSON for the sequence plan: {retry_err}",
             ) from retry_err
         try:
-            validated = validate_sequence_plan(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw_retry, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), allowed_tools=set(tool_names))
+            validated = validate_sequence_plan(repair_named_folder(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw_retry, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), task=task), allowed_tools=set(tool_names))
         except ValueError as retry_err:
             raise HTTPException(
                 status_code=502,

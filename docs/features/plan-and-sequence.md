@@ -255,6 +255,27 @@ skill or MCP server. Since 0.2.17 this is the only way the app uses OpenClaw (it
   applies.
 - **When OpenClaw cannot run** (not installed, or busy with another turn), the step fails
   with that reason and the run asks for a replan.
+- **Live run of the one agent (2026-11-28, Planning Automatic, steps on qwen3.5:9b).** Five tasks: a Node
+  project with `npm test`, a Vite React site built with `npm run build`, web research, reading a page in the
+  browser, and a Python virtual environment running a script. All five passed after these fixes, each found in
+  the run:
+  - *Planner model that cannot load.* `qwen3.6:35b-a3b` crashed in Ollama 0.40.15's CUDA 13 runner on every load
+    (`ggml_cuda_kernel_can_use_pdl`, driver 621.14). With Automatic planning the planner service now remembers a
+    model that failed to load for 30 minutes (`planner.app.mark_unloadable`) and plans with the next one; a planner
+    the user named is never replaced.
+  - *Budgets out of range* (a step with 15 seconds) are clamped to 30–900 s and 500–16,000 tokens instead of
+    rejecting the plan.
+  - *A named project folder* ("in a folder named wordcount") is applied to every file check and OpenClaw steps
+    are told to work in it (`repair_named_folder`).
+  - *PockPock's browser tools* (`browse_public_page`, `browser_action`) are offered only while its browser service
+    answers (`planner.app.browser_runtime_running`); otherwise web steps go to `scrape_public_page` or OpenClaw.
+  - *The attachment reader* (`read_selected_file`) is never offered in a step plan (no attachments there) and is
+    swapped for `read_project_file` if named.
+  - *A fetch-only step* (only web-fetching tools) is checked with `no_error`, not for a file it cannot save.
+  - *UTF-16 files* an OpenClaw step writes (PowerShell's `>`) are rewritten as UTF-8 after the step
+    (`verifier.utf16_to_utf8`, text files changed during the step; dependency folders skipped).
+  - *The playbook* now says that the browser's `text` action leaves out headings, which are read from a snapshot
+    (OpenClaw had reported "no heading" on example.com).
 - **Live run fixes (2026-11-28).** OpenClaw knows local models by their bare name (`qwen3.5:9b`). A new
   attempt waits up to 20 s for the previous turn to release OpenClaw. A turn that could not start reports its
   reason instead of "no command result recorded". On Windows the step is told to save output as UTF-8, and

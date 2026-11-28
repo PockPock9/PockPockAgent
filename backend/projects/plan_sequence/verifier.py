@@ -123,6 +123,37 @@ def _links_resolve(condition: dict) -> dict:
     return _fail(f"missing linked files: {listed}"[:300])
 
 
+TEXT_SUFFIXES = (".txt", ".md", ".csv", ".json", ".html", ".htm", ".log", ".xml", ".yaml", ".yml")
+SKIP_DIRS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", ".openclaw", "dist", "build"})
+
+
+def utf16_to_utf8(folder: Path | None, since: float, limit: int = 2000) -> list[str]:
+    """Rewrite as UTF-8 the text files under ``folder`` changed since ``since`` (a time.time()) that are UTF-16 with a
+    byte-order mark. An OpenClaw step saved status.txt with PowerShell's ">" (UTF-16) although its message said to
+    use UTF-8 (live run 2026-11-28); PockPock fixes the file instead of trusting a small model to remember.
+    Returns the relative paths changed. Large trees and dependency folders are skipped."""
+    if folder is None or not folder.is_dir():
+        return []
+    changed: list[str] = []
+    seen = 0
+    for path in folder.rglob("*"):
+        seen += 1
+        if seen > limit:
+            break
+        if any(part in SKIP_DIRS for part in path.relative_to(folder).parts[:-1]):
+            continue
+        try:
+            if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES or path.stat().st_mtime < since or path.stat().st_size > 5_000_000:
+                continue
+            data = path.read_bytes()
+            if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                path.write_bytes(data.decode("utf-16", errors="replace").encode("utf-8"))
+                changed.append(path.relative_to(folder).as_posix())
+        except OSError:
+            continue
+    return changed
+
+
 def verify_done_condition(
     condition: Any,
     *,
