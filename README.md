@@ -5,7 +5,7 @@
 [![CI](https://github.com/PockPock9/PockPockAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/PockPock9/PockPockAgent/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockPock Agent**, chats with models running on your own PC and runs agents that plan and carry out tasks: reading and writing files, researching public websites, driving a browser, and, with the OpenClaw engine, operating the PC itself. Everything runs locally through [Ollama](https://ollama.com): prompts and replies stay on your PC and are never written to telemetry. Cloud models (NVIDIA NIM, OpenAI, Claude, Alibaba) are optional and used only when you pick one.
+PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockPock Agent**, chats with models running on your own PC and runs agents that plan and carry out tasks: reading and writing files, researching public websites, driving a browser, and, through OpenClaw, operating the PC itself (commands, installs, apps). Everything runs locally through [Ollama](https://ollama.com): prompts and replies stay on your PC and are never written to telemetry. Cloud models (NVIDIA NIM, OpenAI, Claude, Alibaba) are optional and used only when you pick one.
 
 **[Download PockPock Agent](https://github.com/PockPock9/PockPockAgent/releases/latest)** for Windows or Mac, open it, and press **Set up PockPock**. Setup installs everything else. See [Install](#install).
 
@@ -15,13 +15,13 @@ PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockP
 
 ## Highlights
 
-**Four ways to work, one window.** Chat with the best local model for each message, or hand a task to an agent: **PockPock Agent** (plans first, works in a task folder), **OpenClaw** (works directly on your computer) or **NemoClaw** (OpenClaw inside a sandbox).
+**Two ways to work, one window.** Chat with the best local model for each message, or hand a task to **PockPock Agent**: it picks a strong model to plan the task in checked steps, then does each step with its own tools or has **OpenClaw** do it on your computer (commands, installs, the browser, apps, skills and MCP servers).
 
 **You approve the plan before anything runs.** PockPock Agent writes a plan with steps, success checks and the files it will deliver, and a reviewer checks it. You can approve it, edit it, or decline it.
 
 ![Plan card with pre-checks, a question to answer, steps and success checks](docs/images/agent-plan.png)
 
-**Plan in steps with a stronger model.** In PockPock Agent's model menu, **Planning** lets a stronger model (a connected cloud model or a large local one) write the plan; each step then runs with a short prompt and only the tools it needs, and must pass its check before the next one starts. See [Plan in steps](docs/features/plan-and-sequence.md).
+**Planned in steps, automatically.** PockPock Agent's **Planning** is **Automatic** by default: the strongest model on your PC writes a detailed step plan, with exact instructions for each step; each step then runs with a short prompt and only the tools it needs, and must pass its check before the next one starts. The model menu can also name the planner (a connected cloud model or a local one) or use **One model plans and works**. See [Plan in steps](docs/features/plan-and-sequence.md).
 
 **Every change shows exactly what it does.** File changes come with their diff, commands with the exact command line. You allow them once or deny them, or pick a permission mode that allows them without asking.
 
@@ -55,7 +55,7 @@ PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockP
 |---|---|
 | ![The Skills page](docs/images/skills.png) | ![The Services page](docs/images/services.png) |
 
-**Setup installs everything, then proves it works.** One setup screen installs Python, Ollama and the models, OpenClaw and NemoClaw. It then starts every service, checks each one, and asks a model for a test reply.
+**Setup installs everything, then proves it works.** One setup screen installs Python, Ollama and the models, and OpenClaw. It then starts every service, checks each one, and asks a model for a test reply.
 
 ![Setup finished: every service running and checked](docs/images/setup-done.png)
 
@@ -98,19 +98,17 @@ PockPock runs on **Windows 10/11 (64-bit)** and **macOS 12 or later** (Apple sil
 |---|---|---|
 | PockPock backend (always) | Python 3.12 (Windows: from python.org or winget; Mac: through uv, into PockPock's own folder), the PockPock services, an isolated browser for agent web tasks | about 600–700 MB |
 | Ollama and models | Ollama plus the AI model (`qwen3.5:4b`, `qwen3.5:9b` or `qwen3.5:27b`) and `qwen3.5:2b` (Smart Router classifier) | about 7 GB with `4b`, 10 GB with `9b` |
-| OpenClaw engine | Node.js (if needed), OpenClaw, the PockPock permission plugin, and a list of OpenClaw skills you can untick | about 400 MB |
-| NemoClaw engine (only with **Customize**) | Windows: WSL with Ubuntu, Docker Desktop and a NemoClaw sandbox. Mac (Apple silicon only): Apple's Command Line Tools, Docker Desktop and a NemoClaw sandbox | about 8 GB |
+| OpenClaw (does PockPock Agent's command, browser and app steps) | Node.js (if needed), OpenClaw, the PockPock permission plugin, and a list of OpenClaw skills you can untick | about 400 MB |
 
 3. When the installs finish, setup **starts every service and checks it**: each service must answer its health check, Ollama must produce a short test reply, and the PockPock API must respond. Only then does it say "PockPock is ready". If a check fails, setup names the service; open **Services** to read its log and press **Try again**.
 
 Setup skips anything already installed, so running it again repairs a broken install. What it may ask you for:
 
-- **Windows:** NemoClaw needs administrator approval, may need a Windows restart, and asks you to create an Ubuntu username once.
-- **Mac:** nothing for the backend, Ollama or OpenClaw (they install into your user folders without a password). NemoClaw asks for your password once (to install Docker Desktop) and may ask you to install Apple's Command Line Tools.
+- **Mac:** nothing for the backend, Ollama or OpenClaw (they install into your user folders without a password).
 
 Setup resumes where it stopped when you reopen the app or press **Continue setup**.
 
-**Requirements:** 16 GB RAM (32 GB recommended) and 20 GB free disk space (30 GB with NemoClaw). For speed: on Windows an NVIDIA GPU with 8 GB or more of video memory (CPU-only works but is slow); on a Mac, Apple silicon (Intel Macs run models on the CPU, slowly). NemoClaw on a Mac needs Apple silicon; NVIDIA lists macOS support as "tested with limitations". An internet connection is needed during setup only.
+**Requirements:** 16 GB RAM (32 GB recommended) and 20 GB free disk space. For speed: on Windows an NVIDIA GPU with 8 GB or more of video memory (CPU-only works but is slow); on a Mac, Apple silicon (Intel Macs run models on the CPU, slowly). An internet connection is needed during setup only.
 
 ---
 
@@ -123,9 +121,9 @@ The window (**Agent Studio**) has an icon rail on the far left (Tasks, Workshop,
 - **The Inspector** (**Ctrl+Shift+E**) shows the model, the context used, the permission and the files the task read, changed or created; its **Files** and **Terminal** tabs show the open folder and open the terminal.
 - **The engine switch** at the top of a task chooses who works on it:
   - **Chat** answers directly with the best local model.
-  - **PockPock Agent** proposes a plan, checked first against the folder and the permission (files found, tools allowed, anything unclear). If it has questions, a dialog asks them one per page, with suggested answers and one **Submit answers** at the end. You can edit, reorder or add steps, then **Approve and run** or **Decline**. It works in a task folder (the open folder, or a new temporary one) and shows each step, changed files, sources it read, and files it produced. While it works, the composer takes a **note** that the agent reads at its next step. A failed run can **Retry from step N**. **Plan in steps** (the model menu's Planning section) lets a stronger model, such as a connected NVIDIA NIM model, write a checked step plan that a local model carries out one step at a time; see [Plan-and-Sequence](docs/features/plan-and-sequence.md).
-  - **OpenClaw** is an agent that runs directly on this PC: commands, files, the browser, mouse and keyboard. It works in the open folder (or, with none, in its own workspace). Its permission picker sets what it may do without asking: **Ask first**, **Auto-approve safe**, **Full access**, or **Full auto** (Full access that keeps going on its own, without stopping to ask, for up to 4 hours). Its model menu can also download an optional **uncensored** Qwen 3.5 9B (refusals removed).
-  - **NemoClaw** runs OpenClaw inside a sandbox, so it cannot touch this PC.
+  - **PockPock Agent** plans the task and carries it out. By default (**Planning → Automatic**) the strongest model on this PC writes a **Plan in steps**: each step with a goal, exact instructions and a check in code. You approve or decline the plan as a whole. Each step then runs with the model in the model menu and only that step's tools, or is handed to **OpenClaw** when it needs commands, installs, builds, the browser, an app, a skill or an MCP server; OpenClaw works in the same task folder, and its actions and approval cards appear in the run. A failed step is tried again with the failure shown, and a failed run can **Retry from step N**. **One model plans and works** (in the Planning menu) keeps the earlier plan you can edit; tasks with attached documents use it. See [Plan-and-Sequence](docs/features/plan-and-sequence.md).
+  - The permission picker (**Default**, **Auto-review**, **Full access**) also sets what OpenClaw may do in its steps: ask before every action, run read-only commands on its own, or run anything without asking. The model menu can download an optional **uncensored** Qwen 3.5 9B (refusals removed) to do the steps.
+  - Until 0.2.16 OpenClaw was a separate engine; a saved OpenClaw choice now opens PockPock Agent, and earlier OpenClaw replies are still shown.
 - **Theme**: **Settings → Theme** switches between **PockPock Dark** (the default), **Volt**, **Storm**, **Feather** (light) and **System** (follows your computer's light or dark mode). Every theme meets WCAG AA contrast. While an agent works, the PockPock mark's bolt pulses next to what it is doing.
 - **Approvals** appear as cards in the conversation with **Allow once**, **Allow for this task** (the same kind of action for the rest of the task: any file change, the same browser action, or in OpenClaw the same command or tool) and **Deny**.
 - **Report** (the flag under a reply) records a reply that hung, failed or was wrong, with an optional description. Personal details such as your user folder and email are hidden first, and you see exactly what is saved. Reports stay on your PC; review, change or delete them on the **Maintenance** page.
@@ -138,9 +136,9 @@ The window (**Agent Studio**) has an icon rail on the far left (Tasks, Workshop,
 - **Activity** shows which model handled each request and how long it took (no prompt text is stored).
 - **Models**, **Memory** and **Research** control which local models are used, learned preferences, and whether agents may read public websites. **Research** also lists the pages you chose to watch: turn on **Watch for changes** on a saved source and PockPock re-reads that page in the background (every 6 hours while it runs, only while reading public websites is allowed) and tells you when it changes. Watching is off unless you turn it on for a page.
 - **Connectors**: connect **GitHub**, **email**, **Telegram**, **Slack**, **Discord** or **Notion** with a key you create in that app. PockPock checks the key with the app, stores it encrypted, and gives the OpenClaw agent tools for it (read issues, search mail, read messages; sending, posting and creating ask you first). See [Connectors](docs/features/connectors.md).
-- **Cloud models**: connect **NVIDIA NIM**, **OpenAI**, **Claude (Anthropic)** or **Alibaba Cloud Model Studio** with your own API key (for OpenAI and Claude, a developer-platform API key: a ChatGPT or Claude.ai subscription does not include API use), choose which of their models you want, and pick them in the model menu of Chat, PockPock Agent, OpenClaw or NemoClaw. Disconnecting a service, or switching one of its models off, also puts every model choice that used it back to its default. A cloud model is used only when you pick it; **Smart route** keeps choosing local models. A chat that uses a cloud model sends its messages, files and tool results to that service. See [Cloud models](docs/features/cloud-models.md).
+- **Cloud models**: connect **NVIDIA NIM**, **OpenAI**, **Claude (Anthropic)** or **Alibaba Cloud Model Studio** with your own API key (for OpenAI and Claude, a developer-platform API key: a ChatGPT or Claude.ai subscription does not include API use), choose which of their models you want, and pick them in the model menu of Chat, PockPock Agent or OpenClaw. Disconnecting a service, or switching one of its models off, also puts every model choice that used it back to its default. A cloud model is used only when you pick it; **Smart route** keeps choosing local models. A chat that uses a cloud model sends its messages, files and tool results to that service. See [Cloud models](docs/features/cloud-models.md).
 - **Updates** (Windows): new versions download in the background and install when you press **Restart to update** or quit PockPock; your chats, settings and caches are kept. Installing from a downloaded installer over an earlier version asks whether to **Repair** (keep the caches) or do a **Clean install** (remove the caches); either way it first stops PockPock's background services, and your chats, settings, keys and models are kept. On a Mac, PockPock tells you when a new version is available and links to its download.
-- **Services** starts, stops and restarts everything (Ollama, the backend services including Local MCP, OpenClaw, NemoClaw) all at once or one by one, shows their logs, and sets startup options. All services start when the app opens; a model loads into memory only when a message uses it.
+- **Services** starts, stops and restarts everything (Ollama, the backend services including Local MCP, OpenClaw) all at once or one by one, shows their logs, and sets startup options. All services start when the app opens; a model loads into memory only when a message uses it.
 
 Full guide: [PockPock Agent desktop app](docs/features/desktop-app.md).
 
@@ -163,8 +161,7 @@ PockPock Agent is an Electron app that talks to a local API (the **gateway**, `1
 | Browser automation | 8774 | Isolated Chromium for agent web tasks and browser recipes |
 | Local MCP | 8776 | Runs the MCP servers you added, once, for the agents |
 | Ollama | 11434 | Runs the models |
-| OpenClaw gateway | 18810 | The OpenClaw engine (optional) |
-| NemoClaw sandbox | 18789 | The NemoClaw engine in WSL (optional) |
+| OpenClaw gateway | 18810 | OpenClaw, which does PockPock Agent's command, browser and app steps (optional) |
 
 ### Smart Router
 
@@ -192,7 +189,7 @@ Typical roles on the reference PC (any installed models can be used):
 
 - Agent requests are accepted only from this PC. The desktop app reaches the gateway through its own loopback origin.
 - **PockPock Agent** works only on attached files, public websites named in the task (private and local addresses are blocked), and its task folder. It has no general shell. **Default** permission is read-only; **Auto-review** asks before each file change; **Full access** applies changes inside the task folder without asking and allows the project's own build and test scripts.
-- **OpenClaw** has no sandbox; its permission mode is enforced by the PockPock permission plugin inside OpenClaw, and unknown tools always ask. **NemoClaw** is confined to its sandbox.
+- **OpenClaw** has no sandbox; its permission mode is enforced by the PockPock permission plugin inside OpenClaw, and unknown tools always ask.
 - Skills and MCP servers are third-party content. PockPock shows the source, commit and exact command before installing, but does not review the code.
 
 Details: [Architecture](docs/ARCHITECTURE.md) and the [feature index](docs/FEATURES.md).
@@ -210,7 +207,7 @@ PockPockAgent/
 │   ├── scripts/        gateway (pockpock_server.py), Smart Router, telemetry, pockpock.py, run_tests.py
 │   └── projects/       services: planner, validator, run_store, browser_automation, mcp_hub (Local MCP)
 │                       in the gateway: agent_core, agent_tools, agent_skills, plan_sequence, agent_extensions,
-│                       connectors, openclaw_bridge, nemoclaw_bridge, model_router, local_memory, observability
+│                       connectors, openclaw_bridge, coding_cli, model_router, local_memory, observability
 │                       tools: agent_eval, agent_verifier
 ├── docs/               architecture, roadmap, task tracker, feature pages
 ├── design-system/      desktop design tokens and rules
@@ -285,10 +282,9 @@ Uninstalling the app keeps this data; delete the folders to remove it.
 | A cloud model is refused | Check the key on **Cloud models** (OpenAI and Claude need an API key from their developer platforms; a ChatGPT or Claude.ai subscription does not include API use). |
 | Mac: "PockPock Agent cannot be opened" or "cannot verify the developer" | The app is not notarized yet. **System Settings → Privacy & Security → Open Anyway**, once. |
 | Mac: "is damaged and can't be opened" | The download was altered or only partly copied. Download the `.dmg` again and drag the app to Applications. |
-| Mac: NemoClaw is not offered | It needs Apple silicon. Intel Macs can use Chat, PockPock Agent and OpenClaw. |
 | A large model is very slow | Expected when it does not fit in video memory; use it for hard tasks and start a new chat for it. |
 
-More: [desktop app](docs/features/desktop-app.md), [OpenClaw](docs/features/openclaw-agent.md), [NemoClaw](docs/features/nemoclaw-agent.md), [skills and MCP](docs/features/agent-extensions.md), [Local MCP](docs/features/local-mcp.md), [cloud models](docs/features/cloud-models.md).
+More: [desktop app](docs/features/desktop-app.md), [OpenClaw](docs/features/openclaw-agent.md), [skills and MCP](docs/features/agent-extensions.md), [Local MCP](docs/features/local-mcp.md), [cloud models](docs/features/cloud-models.md).
 
 ---
 

@@ -155,6 +155,47 @@ class PatternListTests(unittest.TestCase):
             result = verify_done_condition({"type": "file_contains", "path": "resume.txt", "pattern": "Jane"}, workspace=workspace, artifact_dir=task_folder, step_result={"tool_calls": [], "values": {}, "errors": []})
             self.assertIn("does not contain", result["detail"])
 
+class BudgetClampTests(unittest.TestCase):
+    def test_out_of_range_budgets_are_clamped_not_rejected(self):
+        from projects.plan_sequence.contracts import repair_plan_mistakes, validate_sequence_plan
+        plan = {"task": "t", "steps": [
+            {"id": "a", "goal": "List files", "tools_allowed": ["list_project_files"], "budget_seconds": 15, "budget_tokens": 100000, "done_condition": {"type": "no_error"}},
+            {"id": "b", "goal": "List again", "tools_allowed": ["list_project_files"], "budget_seconds": 5000, "done_condition": {"type": "no_error"}, "inputs": ["a"]},
+        ]}
+        fixed = validate_sequence_plan(repair_plan_mistakes(plan, task="t", folder_open=False, permission_mode="auto-review"))
+        self.assertEqual(fixed["steps"][0]["budget_seconds"], 30)
+        self.assertEqual(fixed["steps"][0]["budget_tokens"], 16000)
+        self.assertEqual(fixed["steps"][1]["budget_seconds"], 900)
+
+class NamedFolderTests(unittest.TestCase):
+    def test_paths_go_into_the_named_folder(self):
+        from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, repair_named_folder
+        task = "Create a Node.js project in a folder named wordcount, then run npm test."
+        plan = {"task": task, "steps": [
+            {"id": "pkg", "goal": "Create package.json", "tools_allowed": ["propose_project_patch"], "done_condition": {"type": "file_exists", "path": "package.json"}},
+            {"id": "test", "goal": "Run npm test", "tools_allowed": [OPENCLAW_STEP_TOOL], "done_condition": {"type": "command_exit_0"}},
+            {"id": "ok", "goal": "x", "tools_allowed": ["propose_project_patch"], "done_condition": {"type": "file_exists", "path": "wordcount/index.js"}},
+        ]}
+        fixed = repair_named_folder(plan, task=task)
+        self.assertEqual(fixed["steps"][0]["done_condition"]["path"], "wordcount/package.json")
+        self.assertEqual(fixed["steps"][0]["goal"], "Create wordcount/package.json")
+        self.assertIn('workdir "wordcount"', fixed["steps"][1]["instructions"])
+        self.assertEqual(fixed["steps"][2]["done_condition"]["path"], "wordcount/index.js")
+        self.assertIs(repair_named_folder(plan, task="Write a poem"), plan)
+
+class FetchOnlyTests(unittest.TestCase):
+    def test_a_fetch_step_is_not_checked_for_a_file(self):
+        from projects.plan_sequence.contracts import repair_plan_mistakes
+        task = "Find the latest LTS version of Node.js on nodejs.org and write it to node_lts.md."
+        plan = {"task": task, "steps": [
+            {"id": "fetch", "goal": "Fetch the releases page", "tools_allowed": ["scrape_public_page"], "done_condition": {"type": "file_exists", "path": "node_lts_raw.html"}},
+            {"id": "write", "goal": "Write node_lts.md", "tools_allowed": ["save_text_artifact"], "done_condition": {"type": "file_exists", "path": "node_lts.md"}, "inputs": ["fetch"]},
+        ]}
+        fixed = repair_plan_mistakes(plan, task=task, folder_open=True, permission_mode="full-access")
+        self.assertEqual(fixed["steps"][0]["done_condition"], {"type": "no_error"})
+        self.assertEqual(fixed["steps"][1]["done_condition"]["type"], "file_exists")
+
+
 
 if __name__ == "__main__":
     unittest.main()

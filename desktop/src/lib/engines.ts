@@ -1,10 +1,11 @@
 // Runs one turn on one engine and reports progress by patching the assistant message.
-// Engines: Chat (/api/chat), PockPock Agent (/api/agents/plan + /api/agents/run),
-// OpenClaw (/api/openclaw/chat), NemoClaw (/api/nemoclaw/chat).
+// Engines: Chat (/api/chat) and PockPock Agent: planned in steps (/api/agents/plan-sequence + run-sequence),
+// whose steps PockPock's own tools or OpenClaw do, or one model (/api/agents/plan + /api/agents/run).
+// OpenClaw is no longer an engine of its own (0.2.17); old OpenClaw replies are still shown.
 import { sendJson, stream, text, uid } from './api'
 import type { StreamEvent } from './api'
 import { stampTiming } from './timing'
-import type { AgentPermission, Approval, Artifact, Attachment, ClawPermission, Engine, Message, PlanCard, PlanCheck, Step, ToolDetail, TouchedFile } from './types'
+import type { AgentPermission, Approval, Artifact, Attachment, Engine, Message, PlanCard, PlanCheck, Step, ToolDetail, TouchedFile } from './types'
 
 export type TurnOptions = {
   engine: Engine
@@ -16,13 +17,12 @@ export type TurnOptions = {
   signal: AbortSignal
   patch: (change: (message: Message) => Message) => void
   chatModel?: string
-  clawModel?: string
   agentPermission: AgentPermission
-  clawPermission: ClawPermission
   workspacePath?: string
   /** Where agent runs save files (/api/state output_directory), for the plan card's task folder. */
   outputDirectory?: string
-  /** Plan in steps: this model writes the plan; chatModel (or the default) does each step. */
+  /** Plan in steps: this model writes the plan ('auto': the strongest installed model); chatModel (or the default)
+   * does each step, and OpenClaw the steps that need a shell, the browser or apps. Undefined: one model plans and works. */
   plannerModel?: string
 }
 
@@ -148,8 +148,6 @@ export async function runTurn(options: TurnOptions): Promise<void> {
   const turn = { ...options, patch }
   try {
     if (options.engine === 'chat') return await runChat(turn)
-    if (options.engine === 'openclaw') return await runOpenClaw(turn)
-    if (options.engine === 'nemoclaw') return await runNemoClaw(turn)
     return await runAgent(turn)
   } finally {
     const endedAt = Date.now()
@@ -228,61 +226,6 @@ function handleClawEvent(event: StreamEvent, patch: TurnOptions['patch']) {
   }
 }
 
-async function runOpenClaw({ sessionId, prompt, attachments, signal, patch, clawPermission, clawModel, workspacePath }: TurnOptions) {
-  const tokens = tokenBuffer(patch)
-  try {
-    await stream('/api/openclaw/chat', {
-      session_id: `pockpock-${sessionId}`,
-      message: withDocuments(prompt, attachments),
-      permission_mode: clawPermission,
-      model: clawModel || undefined,
-      workspace_path: workspacePath || undefined,
-    }, signal, (event) => {
-      if (event.type !== 'token') tokens.flush()
-      switch (event.type) {
-        case 'token': tokens.push(text(event.content)); break
-        case 'replace': patch((message) => ({ ...message, content: text(event.content) || message.content })); break
-        case 'decision': patch((message) => ({ ...message, model: text(event.model) })); break
-        case 'tool': case 'tool_detail': case 'approval': case 'approval_auto': case 'approval_resolved': case 'approval_error':
-          handleClawEvent(event, patch)
-          break
-        case 'error':
-          if (event.code !== 'aborted') throw new Error(text(event.message) || 'OpenClaw request failed.')
-          break
-      }
-    })
-    // A reply that ends normally can still hide actions that failed or were blocked along the way
-    // (report 2026-11-22: "some failed but it still shows as succeeded"). Say so under the reply.
-    patch((message) => {
-      const failed = (message.steps ?? []).filter((step) => step.id.startsWith('tool:') && step.status === 'failed').length
-      const blocked = (message.steps ?? []).filter((step) => step.id.startsWith('tool:') && step.status === 'blocked').length
-      if (!failed && !blocked) return message
-      const parts = [failed ? `${failed} action${failed === 1 ? '' : 's'} failed` : '', blocked ? `${blocked} ${blocked === 1 ? 'was' : 'were'} blocked` : ''].filter(Boolean)
-      return { ...message, notice: message.notice || `Finished, but ${parts.join(' and ')} along the way. Check the steps above before relying on the result.` }
-    })
-  } finally {
-    tokens.flush()
-    patch((message) => ({ ...settleSteps(message, 'stopped'), approvals: message.approvals?.map((item) => item.status === 'pending' || item.status === 'busy' ? { ...item, status: 'expired' as const } : item) }))
-  }
-}
-
-async function runNemoClaw({ sessionId, prompt, attachments, signal, patch }: TurnOptions) {
-  const tokens = tokenBuffer(patch)
-  try {
-    await stream('/api/nemoclaw/chat', { session_id: `pockpock-${sessionId}`, message: withDocuments(prompt, attachments) }, signal, (event) => {
-      if (event.type !== 'token') tokens.flush()
-      if (event.type === 'token') tokens.push(text(event.content))
-      else if (event.type === 'decision') patch((message) => ({ ...message, model: text(event.model) }))
-      else if (event.type === 'status') patch((message) => addStep(message, { id: 'nemoclaw', label: text(event.message) || 'Working in the sandbox', status: 'running' }))
-      else if (event.type === 'done' && event.truncated === true) patch((message) => ({ ...message, notice: 'The reply was cut off at the model output limit. Ask it to continue.' }))
-      else if (event.type === 'error') throw new Error(text(event.message) || 'NemoClaw request failed.')
-    })
-  } finally {
-    tokens.flush()
-    patch((message) => settleSteps(message, 'done'))
-  }
-}
-
 type Prepared = {
   plan: string[]
   step_details?: unknown[]
@@ -320,7 +263,7 @@ type PreparedSequence = {
 async function runAgentSequence(options: TurnOptions) {
   const { messageId, prompt, signal, patch, agentPermission, chatModel, workspacePath, plannerModel } = options
   const runId = crypto.randomUUID().replaceAll('-', '')
-  patch((message) => addStep({ ...message, runId }, { label: `Planning in steps with ${plannerModel}`, status: 'running' }))
+  patch((message) => addStep({ ...message, runId }, { label: plannerModel === 'auto' ? 'Choosing a planner and planning in steps' : `Planning in steps with ${plannerModel}`, status: 'running' }))
   const prepared = await sendJson<PreparedSequence>('/api/agents/plan-sequence', {
     task: prompt,
     source_task: prompt,

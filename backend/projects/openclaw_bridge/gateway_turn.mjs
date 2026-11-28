@@ -188,6 +188,17 @@ async function run(start) {
   const gateway = new Gateway(loadGateway())
   await gateway.connected
 
+  if (start.capabilities) {
+    // What OpenClaw can really use here, for PockPock's planner (capabilities.py): the session's effective tools
+    // and the skills that are ready. Read-only; no model runs.
+    let tools = null
+    let skills = null
+    try { tools = await gateway.call('tools.effective', { sessionKey: `agent:${start.agent}:main` }, 20_000) } catch (error) { tools = { error: String(error?.message ?? error) } }
+    try { skills = await gateway.call('skills.status', {}, 20_000) } catch (error) { skills = { error: String(error?.message ?? error) } }
+    finish({ type: 'capabilities_result', tools, skills })
+    return
+  }
+
   if (start.statusOnly) {
     let plugin = false
     try { plugin = (await gateway.call(PLUGIN_STATUS_METHOD, {}))?.ok === true } catch { plugin = false }

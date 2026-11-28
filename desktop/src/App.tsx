@@ -35,6 +35,7 @@ import { useTheme, validTheme } from './lib/theme'
 import { bridge } from './lib/types'
 import type { AppInfo, Attachment, Engine, Message } from './lib/types'
 import { hasMod } from './lib/platform'
+import { plannerFor } from './lib/planning'
 
 type Running = { sessionId: string; messageId: string; controller: AbortController }
 type Overrides = { engine?: Engine; model?: string }
@@ -67,8 +68,9 @@ export default function App() {
   useCloudCleanup(settings, patch, settingsLoaded)
   const updates = useUpdates()
   const sessions = useSessions()
-  const engine = settings.engine ?? 'agent'
-  const status = useStatus(engine === 'nemoclaw')
+  // Chat or PockPock Agent; an OpenClaw choice saved by an earlier version is PockPock Agent, which commands OpenClaw.
+  const engine: Engine = settings.engine === 'chat' ? 'chat' : 'agent'
+  const status = useStatus()
   const [page, setPage] = useState<Page | 'setup'>('chat')
   const [workshopPage, setWorkshopPage] = useState<Page>('skills')
   const [running, setRunning] = useState<Running | null>(null)
@@ -149,7 +151,8 @@ export default function App() {
 
   const send = async ({ prompt, attachments: picked }: SendRequest, overrides: Overrides = {}) => {
     if (runningRef.current) return
-    const turnEngine = overrides.engine ?? engine
+    // Retrying an old OpenClaw reply runs it with PockPock Agent.
+    const turnEngine: Engine = (overrides.engine ?? engine) === 'chat' ? 'chat' : 'agent'
     const sessionId = active?.id ?? sessions.create()
     const history = active?.messages ?? []
     // A follow-up without its own document ("make the resume look nice") uses the documents attached
@@ -182,12 +185,11 @@ export default function App() {
         signal: controller.signal,
         patch: patchReply,
         chatModel: overrides.model ?? settings.chatModel,
-        clawModel: settings.clawModel,
         agentPermission: settings.agentPermission ?? 'auto-review',
-        clawPermission: settings.clawPermission ?? 'ask',
         workspacePath: settings.workspace && settings.useWorkspaceForAgent !== false ? settings.workspace : undefined,
         outputDirectory: status.state?.output_directory,
-        plannerModel: engine === 'agent' && settings.agentPlanner ? settings.agentPlanner : undefined,
+        // Automatic by default: the strongest model plans in steps (lib/planning.ts).
+        plannerModel: turnEngine === 'agent' ? plannerFor(settings) : undefined,
       })
       patchReply((message) => ({ ...message, status: message.status === 'streaming' ? 'done' : message.status }))
     } catch (error) {
@@ -200,7 +202,6 @@ export default function App() {
         steps: message.steps?.map((step) => step.status === 'running' ? { ...step, status: stopped ? 'stopped' : 'failed' } : step),
         plan: message.plan?.status === 'pending' ? { ...message.plan, status: 'rejected' } : message.plan,
       }))
-      if (!stopped && turnEngine === 'openclaw') void status.refreshClaw(true)
     } finally {
       runningRef.current = null
       setRunning(null)

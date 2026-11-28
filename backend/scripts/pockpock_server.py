@@ -149,10 +149,9 @@ from projects.run_store.delegation_scheduler import (
 )
 from projects.agent_extensions.api import create_router as create_extensions_router
 from projects.agent_extensions.service import ExtensionService
-from projects.nemoclaw_bridge.api import create_router as create_nemoclaw_router
-from projects.nemoclaw_bridge.bridge import NemoClawBridge, NemoClawConfig
 from projects.openclaw_bridge.api import create_router as create_openclaw_router
 from projects.openclaw_bridge.bridge import OpenClawBridge, OpenClawConfig
+from projects.openclaw_bridge.capabilities import CapabilityCache
 from projects.openclaw_bridge.step_delegate import make_openclaw_delegate
 from projects.openclaw_bridge.tool_selection import OpenClawToolSelector
 from projects.agent_tools.tool_retriever import OllamaEmbedder
@@ -662,8 +661,6 @@ MAX_API_BODY_BYTES = 32 * 1024 * 1024
 RATE_LIMITS = {
     ("GET", "/api/state"): (180, 60),
     ("POST", "/api/chat"): (8, 60),
-    ("POST", "/api/nemoclaw/chat"): (8, 60),
-    ("GET", "/api/nemoclaw/status"): (60, 60),
     ("POST", "/api/openclaw/chat"): (12, 60),
     ("POST", "/api/openclaw/approvals"): (120, 60),
     ("GET", "/api/openclaw/status"): (60, 60),
@@ -881,22 +878,6 @@ def require_local_agent_request(request) -> None:
         raise HTTPException(status_code=403, detail="Agent tasks are disabled on the remote dashboard")
 
 
-try:
-    NEMOCLAW_CONFIG = NemoClawConfig.from_env()
-except ValueError as err:
-    logger.warning("NemoClaw integration disabled: %s", err)
-    NEMOCLAW_CONFIG = NemoClawConfig(enabled=False)
-NEMOCLAW_BRIDGE = NemoClawBridge(
-    NEMOCLAW_CONFIG,
-    load_state=lambda: read_setting("nemoclaw_local_route", ""),
-    save_state=lambda value: write_setting("nemoclaw_local_route", value),
-)
-api.include_router(create_nemoclaw_router(
-    NEMOCLAW_BRIDGE,
-    require_local_agent_request,
-    cloud_models=lambda: [item["name"] for item in CLOUD_REGISTRY.models()],
-    cloud_token=lambda: CLOUD_REGISTRY.proxy_token,
-))
 
 try:
     OPENCLAW_CONFIG = OpenClawConfig.from_env()
@@ -940,6 +921,8 @@ def _openclaw_tool_catalog() -> dict[str, Any]:
     return {"skills": skills, "mcp": servers}
 
 
+# What OpenClaw can really use here (tools, ready skills, reachable MCP), told to the planner before each plan.
+OPENCLAW_CAPABILITIES = CapabilityCache(OPENCLAW_BRIDGE)
 OPENCLAW_BRIDGE.tool_selector = OpenClawToolSelector(_openclaw_tool_catalog, embedder=OllamaEmbedder(OLLAMA_URL))
 api.include_router(create_cloud_router(CLOUD_REGISTRY))
 
@@ -1579,6 +1562,8 @@ async def plan_sequence_agent_task(payload: AgentPlanPayload, request: Request):
             router.valves.code_model,
         ]
         default_model = next((name for name in coder_choices if name in capable_names), default_model)
+    openclaw_ok = OPENCLAW_BRIDGE.available()[0]
+    capabilities = await asyncio.to_thread(OPENCLAW_CAPABILITIES.get) if openclaw_ok else None
     try:
         # The planner makes a plan call and a fix-up call; each may take up to 600 s, or 900 s on a
         # large model (planner/app.py planning_timeout), so allow both.
@@ -1595,7 +1580,9 @@ async def plan_sequence_agent_task(payload: AgentPlanPayload, request: Request):
                 "workspace_path": payload.workspace_path,
                 "permission_mode": payload.permission_mode,
                 # OpenClaw can take steps that need a shell, installs or the browser (openclaw_agent).
-                "openclaw_available": OPENCLAW_BRIDGE.available()[0],
+                "openclaw_available": openclaw_ok,
+                # What it has on this PC right now, so the plan uses only real tools, skills and MCP servers.
+                "openclaw_capabilities": capabilities.summary(task) if capabilities else None,
               }, headers={"X-PockPock-Internal-Token": os.environ.get("POCKPOCK_INTERNAL_TOKEN", "")}) as response:
                 result = await response.json()
                 if response.status >= 400:

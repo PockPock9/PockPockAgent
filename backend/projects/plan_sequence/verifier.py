@@ -87,6 +87,73 @@ def read_text_any(path: Path) -> str:
     return data.decode("utf-8-sig", errors="replace")
 
 
+_LOCAL_REF = re.compile(r"""(?:src|href)\s*=\s*["']([^"'#?]+)""", re.I)
+_EXTERNAL_REF = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|\{\{|\$)", re.I)
+
+
+def missing_local_references(html_files: list[Path]) -> dict[str, list[str]]:
+    """Local files that pages link to (src= / href=) and that do not exist, per page.
+
+    Two scenario websites passed every step while index.html linked to styles.css, script.js and
+    placeholder.jpg that were never written (2026-11-28)."""
+    missing: dict[str, list[str]] = {}
+    for page in html_files:
+        try:
+            text = read_text_any(page)
+        except OSError:
+            continue
+        refs = []
+        for ref in _LOCAL_REF.findall(text):
+            ref = ref.strip()
+            if not ref or _EXTERNAL_REF.match(ref):
+                continue
+            if not (page.parent / ref).exists() and ref not in refs:
+                refs.append(ref)
+        if refs:
+            missing[str(page)] = refs
+    return missing
+
+
+def _links_resolve(condition: dict) -> dict:
+    pages = [Path(item) for item in condition.get("files") or []]
+    missing = missing_local_references([page for page in pages if page.exists()])
+    if not missing:
+        return {"passed": True, "evidence": "every local link resolves", "detail": "every local link resolves"}
+    listed = "; ".join(f"{Path(page).name} links to {', '.join(refs[:6])}" for page, refs in missing.items())
+    return _fail(f"missing linked files: {listed}"[:300])
+
+
+TEXT_SUFFIXES = (".txt", ".md", ".csv", ".json", ".html", ".htm", ".log", ".xml", ".yaml", ".yml")
+SKIP_DIRS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", ".openclaw", "dist", "build"})
+
+
+def utf16_to_utf8(folder: Path | None, since: float, limit: int = 2000) -> list[str]:
+    """Rewrite as UTF-8 the text files under ``folder`` changed since ``since`` (a time.time()) that are UTF-16 with a
+    byte-order mark. An OpenClaw step saved status.txt with PowerShell's ">" (UTF-16) although its message said to
+    use UTF-8 (live run 2026-11-28); PockPock fixes the file instead of trusting a small model to remember.
+    Returns the relative paths changed. Large trees and dependency folders are skipped."""
+    if folder is None or not folder.is_dir():
+        return []
+    changed: list[str] = []
+    seen = 0
+    for path in folder.rglob("*"):
+        seen += 1
+        if seen > limit:
+            break
+        if any(part in SKIP_DIRS for part in path.relative_to(folder).parts[:-1]):
+            continue
+        try:
+            if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES or path.stat().st_mtime < since or path.stat().st_size > 5_000_000:
+                continue
+            data = path.read_bytes()
+            if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                path.write_bytes(data.decode("utf-16", errors="replace").encode("utf-8"))
+                changed.append(path.relative_to(folder).as_posix())
+        except OSError:
+            continue
+    return changed
+
+
 def verify_done_condition(
     condition: Any,
     *,
@@ -104,6 +171,9 @@ def verify_done_condition(
     raises for bad input.
     """
     try:
+        if isinstance(condition, dict) and condition.get("type") == "links_resolve":
+            # Internal check of the runner's own "fix the links" step; never written by a planner.
+            return _links_resolve(condition)
         roots = [root for root in (workspace, artifact_dir) if root is not None]
         if not roots:
             return _verify(condition, workspace=None, step_result=step_result)

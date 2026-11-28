@@ -1,6 +1,7 @@
 """Plan-in-steps steps done by OpenClaw (openclaw_agent) and still checked in code."""
 
 import asyncio
+import contextlib
 import queue
 import tempfile
 import unittest
@@ -106,14 +107,18 @@ class FakeTurn:
 
 
 class FakeBridge:
-    def __init__(self, events, ok=True):
-        self.events, self.ok, self.started = events, ok, []
+    def __init__(self, events, ok=True, overlay=None):
+        self.events, self.ok, self.started, self.overlay, self.selected = events, ok, [], overlay, []
 
     def available(self):
         return (self.ok, "")
 
+    def select_tools(self, session, message):
+        self.selected.append((session, message))
+        return self.overlay
+
     def start_turn(self, session, message, mode, model, selection, folder):
-        self.started.append((session, mode, model, folder))
+        self.started.append((session, mode, model, folder, selection))
         return FakeTurn(self.events)
 
 
@@ -138,7 +143,7 @@ class DelegateTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             delegate = make_openclaw_delegate(bridge, run_id="a" * 32, folder=Path(tmp), permission_mode="full-access", executor_model="qwen3.5:9b", emit=emitted.append)
             result = await delegate(step={"id": "test"}, prompt="run tests", run_id="a" * 32, attempt=1, waiting=Waiting)
-        self.assertEqual(bridge.started[0][:3], ("pockpock-steps-" + "a" * 16, "full", "qwen3.5:9b"))
+        self.assertEqual(bridge.started[0][:3], ("pockpock-steps-" + "a" * 16 + "-test", "full", "qwen3.5:9b"))
         codes = [call.get("exit_code") for call in result["tool_calls"] if "exit_code" in call]
         self.assertEqual(codes, [0])
         self.assertEqual(result["errors"], [])
@@ -146,11 +151,48 @@ class DelegateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits, ["in", "out"], "the step clock stops while the approval waits")
         self.assertIn("openclaw_approval", [e["type"] for e in emitted])
 
-    def test_no_delegate_without_openclaw_or_in_default_permission(self):
+    def test_no_delegate_without_openclaw(self):
         self.assertIsNone(make_openclaw_delegate(FakeBridge([], ok=False), run_id="a" * 32, folder=Path("."), permission_mode="full-access", executor_model="m", emit=print))
-        self.assertIsNone(make_openclaw_delegate(FakeBridge([]), run_id="a" * 32, folder=Path("."), permission_mode="default", executor_model="m", emit=print))
+        self.assertIsNone(make_openclaw_delegate(FakeBridge([]), run_id="a" * 32, folder=Path("."), permission_mode="unknown", executor_model="m", emit=print))
+
+    def test_default_permission_asks_and_the_step_gets_its_tools(self):
+        # One agent: OpenClaw steps also run in Default permission, where OpenClaw asks before each action,
+        # and each step is offered the skills and MCP servers chosen for its own brief.
+        overlay = {"toolOverrides": {"skills": {"weather": False}}}
+        bridge = FakeBridge([{"type": "final", "text": "done"}], overlay=overlay)
+        delegate = make_openclaw_delegate(bridge, run_id="b" * 32, folder=Path("."), permission_mode="default", executor_model="qwen3.5:9b", emit=lambda event: None)
+        self.assertIsNotNone(delegate)
+        asyncio.run(delegate(step={"id": "build"}, prompt="Run flutter test", run_id="b" * 32, attempt=1, waiting=contextlib.nullcontext))
+        session, mode, model, _folder, selection = bridge.started[0]
+        self.assertEqual(mode, "ask")
+        self.assertEqual(model, "qwen3.5:9b")
+        self.assertEqual(selection, overlay)
+        self.assertEqual(bridge.selected, [(session, "Run flutter test")])
         self.assertIsNone(openclaw_model("nim/meta/llama-3.3-70b-instruct"))
         self.assertEqual(openclaw_model("huihui_ai/qwen3.5-abliterated:9b"), "huihui_ai/qwen3.5-abliterated:9b")
+
+class BriefTests(unittest.TestCase):
+    """The planner's step brief ("instructions") reaches the worker, and a long one is shortened, not rejected."""
+
+    def test_brief_is_in_the_openclaw_and_step_prompts(self):
+        step = {"id": "scaffold", "goal": "Create the Flutter project", "tools_allowed": [OPENCLAW_STEP_TOOL],
+                "done_condition": {"type": "file_exists", "path": "todo_app/pubspec.yaml"},
+                "instructions": "Run `flutter create todo_app`, then report the folder it made."}
+        claw = build_openclaw_prompt(task="Build a todo app", step=step, capsule_text="")
+        self.assertIn("How to do it (from the planner):", claw)
+        self.assertIn("flutter create todo_app", claw)
+        from projects.plan_sequence.runner import build_step_prompt
+        self.assertIn("flutter create todo_app", build_step_prompt(task="t", step=step, capsule_text="", tool_specs=[]))
+        del step["instructions"]
+        self.assertNotIn("How to do it", build_openclaw_prompt(task="Build a todo app", step=step, capsule_text=""))
+
+    def test_long_brief_is_shortened(self):
+        plan = _plan([_step("one", ["list_project_files"], {"type": "no_error"}), _step("two", ["list_project_files"], {"type": "no_error"}, inputs=["one"])])
+        plan["steps"][0]["instructions"] = "x" * 5000
+        checked = validate_sequence_plan(plan)
+        from projects.plan_sequence.contracts import MAX_INSTRUCTIONS_CHARS
+        self.assertEqual(len(checked["steps"][0]["instructions"]), MAX_INSTRUCTIONS_CHARS)
+
 
 
 if __name__ == "__main__":

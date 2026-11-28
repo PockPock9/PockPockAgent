@@ -1,25 +1,27 @@
-# OpenClaw agent mode
+# OpenClaw: PockPock Agent's hands on this PC
 
-OpenClaw mode lets the PockPock Agent desktop app talk to an [OpenClaw](https://docs.openclaw.ai) agent that runs **directly on this Windows PC, with no sandbox**. It is one of the four modes in the composer, next to **Chat**, **PockPock Agent** and **NemoClaw**. The agent can run shell commands, read and change files anywhere your Windows account can, and use OpenClaw's other tools. What it may do without asking is set by a three-option permission picker in the composer.
+[OpenClaw](https://docs.openclaw.ai) is an agent that runs **directly on this PC, with no sandbox**: it can run shell commands, install and build software, drive a real browser, open apps, and use the skills and MCP servers added in PockPock. Setup installs and configures it (Node.js, OpenClaw, onboarding against Ollama, the permission plugin, the skills you chose, and the gateway login item); the **Services** page starts and stops its gateway.
 
-In the composer it is the **OpenClaw** entry of the mode picker. Setup installs and configures it (Node.js, OpenClaw, onboarding against Ollama, the permission plugin, the skills you chose, and the gateway login item); the **Services** page starts and stops its gateway.
+## Role since 0.2.17: PockPock is the brain, OpenClaw the hands
 
-PockPock does not install OpenClaw or its gateway. It connects to an existing local gateway, sends each message, streams the reply, and shows approval requests.
+There is one agent, **PockPock Agent**. It picks a strong model to plan each task in checked steps (**Planning → Automatic**), and for each step that needs a shell, installs, builds, tests, the browser, an app, a skill or an MCP server, it commands OpenClaw (the `openclaw_agent` step tool, see [Plan-and-Sequence](plan-and-sequence.md#openclaw-steps-openclaw_agent-since-0216)):
 
-## When to use it
+| Who | Does what |
+| --- | --- |
+| PockPock (planner model) | Plans the task: steps, the tools for each, a detailed brief (`instructions`: exact commands, URLs, file names, what to report) and a check in code |
+| PockPock (step model) | Does file, document, research and patch steps with its own tools |
+| OpenClaw | Does the steps it is handed, in the task folder, with the step model, offered only the skills and MCP servers that fit the step |
+| PockPock (verifier) | Checks every step's result in code, never on OpenClaw's word; a failed step is tried again with the failure shown and the playbook's fix for it |
 
-| Mode | Who does the work | Boundary |
-| --- | --- | --- |
-| Chat | Smart Router picks a local Ollama model | No tools |
-| Agent | PockPock planner, critic, and `agent_core` | PockPock's scoped tools in a task workspace, with plan approval |
-| NemoClaw | OpenClaw inside the NemoClaw sandbox in WSL | The Linux sandbox and its network policy; cannot see Windows files |
-| OpenClaw | OpenClaw on Windows | None except the permission mode you choose |
+PockPock plans with a playbook of OpenClaw's tools and their pitfalls, and with a live check of the tools, skills and MCP servers OpenClaw has on this PC; see [Plan-and-Sequence](plan-and-sequence.md#openclaw-steps-openclaw_agent-since-0216).
 
-Use NemoClaw when the agent should be contained. Use OpenClaw when it must work on real files and programs on this PC.
+OpenClaw's permission for its steps follows PockPock Agent's permission: **Default** → `ask` (every action waits for you), **Auto-review** → `auto`, **Full access** → `full`. Its approval cards, actions and command details appear in the run.
+
+OpenClaw is no longer a mode of its own in the app (it was one until 0.2.16); a saved OpenClaw choice opens PockPock Agent, and earlier OpenClaw replies are still shown. The chat endpoint `POST /api/openclaw/chat` below remains for PockPock Code (`pockpock-code --engine openclaw`) and the sections on it describe that path; Full auto, the OpenClaw model menu and OpenClaw's own permission picker were part of the removed mode.
 
 ## Permission modes
 
-The picker appears in the composer when OpenClaw mode is selected. It is stored separately from Agent mode's permission setting and starts at **Ask first**.
+These are the modes the permission plugin enforces. In the app they come from PockPock Agent's permission (above); a PockPock Code turn chooses one directly.
 
 | Mode | What runs without asking | What asks |
 | --- | --- | --- |
@@ -76,7 +78,7 @@ Full access means what it says: the agent can delete files, install software, an
   openclaw config set agents.defaults.thinkingDefault low
   ```
 
-  `thinkingDefault low` matters with `qwen3.5:9b`: with reasoning off it often replied without calling any tool. Port 18810 avoids the NemoClaw dashboard on 18789. The gateway listens on `127.0.0.1` only and requires its token.
+  `thinkingDefault low` matters with `qwen3.5:9b`: with reasoning off it often replied without calling any tool. The gateway listens on `127.0.0.1` only and requires its token.
 - Enough model context. OpenClaw's native prompt is about 21K tokens. Set the model's `contextTokens` to `65536` so tool output fits (`openclaw config set "models.providers.ollama.models[0].contextTokens" 65536 --strict-json`, using the index of your model). With `qwen3.5:9b` this uses about 7.7 GB of GPU memory. OpenClaw requests this size per call, so Ollama reloads the model when you switch between OpenClaw and other PockPock modes.
 - The PockPock permission plugin installed in OpenClaw:
 
@@ -126,7 +128,7 @@ PockPock's own per-turn limit (`POCKPOCK_OPENCLAW_TIMEOUT_SECONDS`) defaults to 
 
 Switching model in the middle of a long conversation makes the new model read the whole history first. Start a new chat for a task meant for the large model.
 
-Each PockPock conversation maps to one OpenClaw session (`pockpock-<conversation id>`), so the agent remembers earlier turns in the thread. Turns sent in Chat, Agent, or NemoClaw mode are not copied into it. The model picker is hidden because OpenClaw uses its own configured model. Images are not accepted; text and document attachments are.
+Each PockPock conversation maps to one OpenClaw session (`pockpock-<conversation id>`), so the agent remembers earlier turns in the thread. Turns sent in Chat or Agent mode are not copied into it. The model picker is hidden because OpenClaw uses its own configured model. Images are not accepted; text and document attachments are.
 
 ## Tool retrieval: skills and MCP servers per turn
 

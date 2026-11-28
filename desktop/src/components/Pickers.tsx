@@ -1,15 +1,17 @@
 // Composer pickers: the plus menu (attach, folder, Skills, MCP servers, report), the engine,
-// permission (PockPock Agent and OpenClaw) and model menus. Each opens above its button with a title
+// permission (PockPock Agent, which also sets what OpenClaw may do in its steps) and model menus. Each opens above its button with a title
 // and one line per option; arrow keys move, Escape closes and returns focus (ui.tsx Popover).
 import { useEffect, useState, type ReactNode } from 'react'
-import { Bot, ChevronDown, Cloud, Download, Flag, Folder, Image as ImageIcon, LoaderCircle, Paperclip, Plug, Plus, Puzzle, Shield, ShieldOff, Sparkles } from 'lucide-react'
+import { Bot, ChevronDown, Cloud, Download, Flag, Folder, Image as ImageIcon, LoaderCircle, Paperclip, Plug, Plus, Puzzle, Shield, Sparkles } from 'lucide-react'
 import type { Status } from '../lib/status'
 import { ENGINE_LABEL } from '../lib/types'
-import type { AgentPermission, ClawPermission, Engine, NemoRoute, Settings } from '../lib/types'
-import { AGENT_PERMISSION, CLAW_PERMISSION } from '../lib/permissions'
+import type { AgentPermission, Engine, Settings } from '../lib/types'
+import { AGENT_PERMISSION } from '../lib/permissions'
+import { AUTO_PLANNER, ONE_MODEL, plannerSetting } from '../lib/planning'
 import { MenuItem, Popover } from './ui'
 
-/** The optional uncensored OpenClaw model (electron/model-pull.cjs): a community Qwen 3.5 9B with its refusals removed. */
+/** The optional uncensored model (electron/model-pull.cjs): a community Qwen 3.5 9B with its refusals removed. Chosen as
+ * the step model, it does PockPock Agent's steps, OpenClaw's included. */
 export const UNCENSORED_MODEL = 'huihui_ai/qwen3.5-abliterated:9b'
 
 export type Menu = 'attach' | 'engine' | 'permission' | 'model' | null
@@ -53,12 +55,11 @@ export function PlusMenu({ menu, onToggle, busy, counts, workspace, onAttach, on
   )
 }
 
-export function PermissionPicker({ menu, onToggle, engine, settings, status, patchSettings }: { menu: Menu; onToggle: (id: Menu) => void; engine: Engine; settings: Settings; status: Status; patchSettings: (change: Partial<Settings>) => void }) {
-  if (engine !== 'openclaw' && engine !== 'agent') return null
-  const clawPermission = settings.clawPermission ?? 'ask'
+export function PermissionPicker({ menu, onToggle, engine, settings, patchSettings }: { menu: Menu; onToggle: (id: Menu) => void; engine: Engine; settings: Settings; patchSettings: (change: Partial<Settings>) => void }) {
+  if (engine !== 'agent') return null
   const agentPermission = settings.agentPermission ?? 'auto-review'
-  const risky = engine === 'openclaw' ? clawPermission === 'full' || clawPermission === 'full-auto' : agentPermission === 'full-access'
-  const title = engine === 'openclaw' ? CLAW_PERMISSION[clawPermission].title : AGENT_PERMISSION[agentPermission].title
+  const risky = agentPermission === 'full-access'
+  const title = AGENT_PERMISSION[agentPermission].title
   const folderName = settings.workspace?.split(/[\\/]/).filter(Boolean).at(-1)
   const choose = (change: Partial<Settings>) => { patchSettings(change); onToggle(null) }
   return (
@@ -68,26 +69,19 @@ export function PermissionPicker({ menu, onToggle, engine, settings, status, pat
       </Toggle>
       <Popover open={menu === 'permission'} onClose={() => onToggle(null)} className="popover--wide" label={`Permission for ${ENGINE_LABEL[engine]}`}>
         <div className="popover__label">Permission · {ENGINE_LABEL[engine]}</div>
-        {engine === 'openclaw'
-          ? (Object.keys(CLAW_PERMISSION) as ClawPermission[]).map((key) => (
-            <MenuItem key={key} icon={<Shield size={14} />} title={CLAW_PERMISSION[key].title} badge={key === 'full' || key === 'full-auto' ? 'Risky' : undefined} detail={CLAW_PERMISSION[key].detail} danger={key === 'full' || key === 'full-auto'} selected={clawPermission === key}
-              disabled={key !== 'full' && key !== 'full-auto' && status.claw?.plugin === false} onSelect={() => choose({ clawPermission: key })} />
-          ))
-          : (Object.keys(AGENT_PERMISSION) as AgentPermission[]).map((key) => (
-            <MenuItem key={key} icon={<Shield size={14} />} title={AGENT_PERMISSION[key].title} badge={key === 'full-access' ? 'Use with care' : undefined} detail={AGENT_PERMISSION[key].detail} danger={key === 'full-access'} selected={agentPermission === key} onSelect={() => choose({ agentPermission: key })} />
-          ))}
+        {(Object.keys(AGENT_PERMISSION) as AgentPermission[]).map((key) => (
+          <MenuItem key={key} icon={<Shield size={14} />} title={AGENT_PERMISSION[key].title} badge={key === 'full-access' ? 'Use with care' : undefined} detail={AGENT_PERMISSION[key].detail} danger={key === 'full-access'} selected={agentPermission === key} onSelect={() => choose({ agentPermission: key })} />
+        ))}
         <div className="popover__label">Task folder</div>
-        <MenuItem icon={<Folder size={14} />} title={settings.workspace ? `Work in ${folderName}` : 'Work in the open folder'} detail={settings.workspace ? (engine === 'openclaw' ? 'Commands run here, and files without a full path are read and saved here.' : 'The agent reads and edits files in this folder.') : 'Open a folder first.'} disabled={!settings.workspace}
+        <MenuItem icon={<Folder size={14} />} title={settings.workspace ? `Work in ${folderName}` : 'Work in the open folder'} detail={settings.workspace ? 'The agent reads and edits files here, and OpenClaw runs its commands here.' : 'Open a folder first.'} disabled={!settings.workspace}
           selected={Boolean(settings.workspace && settings.useWorkspaceForAgent !== false)} onSelect={() => choose({ useWorkspaceForAgent: true })} />
-        {engine === 'openclaw'
-          ? <MenuItem icon={<Folder size={14} />} title="Use OpenClaw's workspace" detail="OpenClaw's own folder in your user profile (.openclaw\workspace)." selected={!settings.workspace || settings.useWorkspaceForAgent === false} onSelect={() => choose({ useWorkspaceForAgent: false })} />
-          : <MenuItem icon={<Folder size={14} />} title="Use a new temporary folder" detail="Each task gets an empty folder." selected={!settings.workspace || settings.useWorkspaceForAgent === false} onSelect={() => choose({ useWorkspaceForAgent: false })} />}
+        <MenuItem icon={<Folder size={14} />} title="Use a new temporary folder" detail="Each task gets an empty folder." selected={!settings.workspace || settings.useWorkspaceForAgent === false} onSelect={() => choose({ useWorkspaceForAgent: false })} />
       </Popover>
     </div>
   )
 }
 
-export function ModelPicker({ menu, onToggle, engine, settings, status, patchSettings, label, nemo }: {
+export function ModelPicker({ menu, onToggle, engine, settings, status, patchSettings, label }: {
   menu: Menu
   onToggle: (id: Menu) => void
   engine: Engine
@@ -95,15 +89,12 @@ export function ModelPicker({ menu, onToggle, engine, settings, status, patchSet
   status: Status
   patchSettings: (change: Partial<Settings>) => void
   label: string
-  nemo: { route: NemoRoute | null; busy: string | null; error: string; choose: (name: string) => void }
 }) {
   // Embedding models (nomic-embed-text, used for tool retrieval) cannot chat, so they are not offered.
   const local = (status.state?.models ?? []).filter((model) => model.enabled && !model.embedding)
   const cloudModels = status.state?.cloud_models ?? []
   const cloudNames = new Set(cloudModels.map((model) => model.name))
   const cloudTitle = (name: string) => name.slice(name.indexOf('/') + 1)
-  const cloudDetail = (name: string) => cloudModels.find((model) => model.name === name)?.provider_label ?? 'Cloud'
-  const clawAll = status.claw?.models ?? []
   const chatModelKnown = settings.chatModel && settings.chatModel !== 'auto' && (local.some((model) => model.name === settings.chatModel) || cloudNames.has(settings.chatModel))
   const size = (bytes: number) => (bytes ? `${(bytes / 1e9).toFixed(1)} GB` : '')
   const pick = (change: Partial<Settings>) => { patchSettings(change); onToggle(null) }
@@ -118,48 +109,22 @@ export function ModelPicker({ menu, onToggle, engine, settings, status, patchSet
     setPull({ busy: true, detail: 'Starting the download…', error: '' })
     try {
       const name = await desktop.models.pullUncensored()
-      await status.refreshClaw(true)
+      await status.refreshState()
       setPull({ busy: false, detail: '', error: '' })
-      pick({ clawModel: name })
+      pick({ chatModel: name })
     } catch (error) {
       setPull({ busy: false, detail: '', error: (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
     }
   }
-  const uncensoredReady = clawAll.includes(UNCENSORED_MODEL)
-  if (engine === 'nemoclaw' && !cloudModels.length && !nemo.route?.cloud) return null
+  const uncensoredReady = local.some((model) => model.name === UNCENSORED_MODEL)
+  const planner = plannerSetting(settings)
   return (
     <div className="anchor">
       <Toggle menu={menu} id="model" label={`Model: ${label}`} className="pill pill--quiet" onToggle={onToggle}>
         <Sparkles size={13} /> <span className="pill__text">{label}</span> <ChevronDown size={12} aria-hidden="true" />
       </Toggle>
       <Popover open={menu === 'model'} onClose={() => onToggle(null)} align="right" className="popover--wide popover--scroll" label="Model">
-        {engine === 'nemoclaw' ? <>
-          <div className="popover__label">Sandbox model · applies to every NemoClaw task</div>
-          {nemo.error && <div className="popover__note" role="alert">{nemo.error}</div>}
-          <MenuItem icon={nemo.busy === '' ? <LoaderCircle size={14} className="spin" /> : <Bot size={14} />} title={nemo.route?.local?.model || status.nemo?.model || 'Local model'} detail="On this PC" disabled={nemo.busy !== null} selected={nemo.route ? !nemo.route.cloud : true} onSelect={() => nemo.choose('')} />
-          {cloudModels.length > 0 && <div className="popover__label">Cloud · sends data to the provider</div>}
-          {cloudModels.map((model) => (
-            <MenuItem key={model.name} icon={nemo.busy === model.name ? <LoaderCircle size={14} className="spin" /> : <Cloud size={14} />} title={cloudTitle(model.name)} detail={model.provider_label} disabled={nemo.busy !== null} selected={nemo.route?.cloud === true && nemo.route.model === model.name} onSelect={() => nemo.choose(model.name)} />
-          ))}
-        </> : engine === 'openclaw' ? <>
-          <div className="popover__label">OpenClaw model · loads when used</div>
-          <MenuItem icon={<Sparkles size={14} />} title="Default" detail={status.claw?.model?.replace('ollama/', '') || 'OpenClaw default'} selected={!settings.clawModel || !clawAll.includes(settings.clawModel)} onSelect={() => pick({ clawModel: '' })} />
-          <div className="popover__label">Uncensored · refusals removed</div>
-          {uncensoredReady
-            ? <MenuItem icon={<ShieldOff size={14} />} title="Qwen 3.5 9B uncensored" detail={`${local.find((model) => model.name === UNCENSORED_MODEL)?.running ? 'Loaded' : 'Not loaded'} · does what you ask, including what the normal model declines`} selected={settings.clawModel === UNCENSORED_MODEL} onSelect={() => pick({ clawModel: UNCENSORED_MODEL })} />
-            : <MenuItem icon={pull.busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />} title={pull.busy ? 'Downloading Qwen 3.5 9B uncensored…' : 'Download Qwen 3.5 9B uncensored (6.6 GB)'}
-                detail={pull.busy ? pull.detail : `A community build (${UNCENSORED_MODEL}) with its refusals removed: it does what you ask, including what the normal model declines. You are responsible for how you use it.`}
-                disabled={pull.busy} onSelect={() => void pullUncensored()} />}
-          {pull.error && <div className="popover__note" role="alert">{pull.error}</div>}
-          <div className="popover__label">Local</div>
-          {clawAll.filter((name) => !cloudNames.has(name) && name !== UNCENSORED_MODEL && `ollama/${name}` !== status.claw?.model && name !== status.claw?.model).map((name) => (
-            <MenuItem key={name} icon={<Bot size={14} />} title={name} detail={local.find((model) => model.name === name)?.running ? 'Loaded' : 'Not loaded'} selected={settings.clawModel === name} onSelect={() => pick({ clawModel: name })} />
-          ))}
-          {clawAll.some((name) => cloudNames.has(name)) && <div className="popover__label">Cloud · sends data to the provider</div>}
-          {clawAll.filter((name) => cloudNames.has(name)).map((name) => (
-            <MenuItem key={name} icon={<Cloud size={14} />} title={cloudTitle(name)} detail={cloudDetail(name)} selected={settings.clawModel === name} onSelect={() => pick({ clawModel: name })} />
-          ))}
-        </> : <>
+        <>
           <div className="popover__label">Automatic</div>
           <MenuItem icon={<Sparkles size={14} />} title="Smart route" detail="Picks a local model for each request" selected={!chatModelKnown} onSelect={() => pick({ chatModel: 'auto' })} />
           {local.length > 0 && <div className="popover__label">Local · loads when used</div>}
@@ -171,17 +136,25 @@ export function ModelPicker({ menu, onToggle, engine, settings, status, patchSet
           {cloudModels.map((model) => (
             <MenuItem key={model.name} icon={<Cloud size={14} />} title={cloudTitle(model.name)} detail={model.provider_label} selected={settings.chatModel === model.name} onSelect={() => pick({ chatModel: model.name })} />
           ))}
+          {engine === 'agent' && !uncensoredReady && <>
+            <div className="popover__label">Uncensored · refusals removed</div>
+            <MenuItem icon={pull.busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />} title={pull.busy ? 'Downloading Qwen 3.5 9B uncensored…' : 'Download Qwen 3.5 9B uncensored (6.6 GB)'}
+              detail={pull.busy ? pull.detail : `A community build (${UNCENSORED_MODEL}) with its refusals removed: it does what you ask, including what the normal model declines. You are responsible for how you use it.`}
+              disabled={pull.busy} onSelect={() => void pullUncensored()} />
+            {pull.error && <div className="popover__note" role="alert">{pull.error}</div>}
+          </>}
           {engine === 'agent' && <>
             <div className="popover__label">Planning · the model above does the steps</div>
-            <MenuItem icon={<Sparkles size={14} />} title="One model plans and works" detail="The plan you can edit, then one model does the whole task" selected={!settings.agentPlanner} onSelect={() => pick({ agentPlanner: '' })} />
+            <MenuItem icon={<Sparkles size={14} />} title="Automatic" badge="Recommended" detail="The strongest model on this PC plans in checked steps; OpenClaw does the steps that need commands, the browser or apps" selected={planner === AUTO_PLANNER} onSelect={() => pick({ agentPlanner: AUTO_PLANNER })} />
             {cloudModels.map((model) => (
-              <MenuItem key={`plan:${model.name}`} icon={<Cloud size={14} />} title={`Plan in steps with ${cloudTitle(model.name)}`} detail={`${model.provider_label} writes the plan; sends your request to it`} selected={settings.agentPlanner === model.name} onSelect={() => pick({ agentPlanner: model.name })} />
+              <MenuItem key={`plan:${model.name}`} icon={<Cloud size={14} />} title={`Plan in steps with ${cloudTitle(model.name)}`} detail={`${model.provider_label} writes the plan; sends your request to it`} selected={planner === model.name} onSelect={() => pick({ agentPlanner: model.name })} />
             ))}
             {local.filter((model) => !/embed/i.test(model.name)).map((model) => (
-              <MenuItem key={`plan:${model.name}`} icon={<Bot size={14} />} title={`Plan in steps with ${model.name}`} detail="Writes a checked step plan on this PC" selected={settings.agentPlanner === model.name} onSelect={() => pick({ agentPlanner: model.name })} />
+              <MenuItem key={`plan:${model.name}`} icon={<Bot size={14} />} title={`Plan in steps with ${model.name}`} detail="Writes a checked step plan on this PC" selected={planner === model.name} onSelect={() => pick({ agentPlanner: model.name })} />
             ))}
+            <MenuItem icon={<Sparkles size={14} />} title="One model plans and works" detail="The plan you can edit, then the model above does the whole task" selected={planner === ONE_MODEL} onSelect={() => pick({ agentPlanner: ONE_MODEL })} />
           </>}
-        </>}
+        </>
       </Popover>
     </div>
   )
