@@ -20,6 +20,7 @@ from planner.contracts import normalized_plan_steps, normalized_subtask_plan, no
 from planner.routing import choose_candidate
 from projects.agent_tools import registered_tool_contracts
 from projects.model_router import ChatCompletionRequest, ModelProviderError, OllamaChatCompletionAdapter
+from projects.plan_sequence import openclaw_playbook
 from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, SEQUENCE_CONTRACT_VERSION, repair_artifact_tools, repair_empty_folder, repair_folder_writes, repair_plan_mistakes, repair_requested_formats, repair_read_tools, validate_sequence_plan
 from projects.plan_sequence.routing import choose_executor_model, choose_planner_model
 from projects.model_router.cloud import OpenAICompatibleAdapter, RoutingChatCompletionProvider
@@ -247,6 +248,8 @@ class SequencePlanRequest(BaseModel):
     # The gateway sets this when the OpenClaw agent can run steps (installed, and the permission allows
     # changing things): the planner may then give a step the openclaw_agent tool.
     openclaw_available: bool = False
+    # What OpenClaw has on this PC (openclaw_bridge.capabilities), when the gateway could ask it.
+    openclaw_capabilities: str | None = Field(default=None, max_length=4000)
 
     @field_validator("task")
     @classmethod
@@ -302,7 +305,7 @@ OPENCLAW_PLANNING_GUIDE = (
 )
 
 
-def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path: str | None, permission_mode: str, openclaw: bool = False) -> str:
+def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path: str | None, permission_mode: str, openclaw: bool = False, openclaw_capabilities: str | None = None) -> str:
     """Ask the planner model for a validated sequence plan (Plan-and-Sequence P3)."""
     tools = ", ".join(tool_names)
     return (
@@ -325,7 +328,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
             if workspace_path else ""
         )
         + (
-            OPENCLAW_PLANNING_GUIDE
+            OPENCLAW_PLANNING_GUIDE + openclaw_playbook.planner_notes(task)
+            + (f"{openclaw_capabilities.strip()} Plan OpenClaw steps only with these. " if openclaw_capabilities else "")
             if openclaw else ""
         )
         + "A file_contains pattern is text the finished file really contains (a function name, a heading, a value), "
@@ -571,7 +575,7 @@ async def plan_sequence(payload: SequencePlanRequest):
     openclaw = payload.openclaw_available
     if openclaw:
         tool_names.append(OPENCLAW_STEP_TOOL)
-    prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw)
+    prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw, openclaw_capabilities=payload.openclaw_capabilities)
     timeout = planning_timeout(payload.model_profiles, planner_model)
     try:
         raw = await _request_sequence_plan_json(

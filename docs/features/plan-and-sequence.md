@@ -202,13 +202,43 @@ skill or MCP server. Since 0.2.17 this is the only way the app uses OpenClaw (it
   It is optional, at most 1,500 characters (`MAX_INSTRUCTIONS_CHARS`; a longer brief is shortened, not
   rejected), and is part of the plan's hash. `build_openclaw_prompt` and `build_step_prompt` add it under
   "How to do it (from the planner):". A repair that renames a step's file renames it in the brief too.
+- **What PockPock knows about OpenClaw (since 0.2.17).** Three pieces make the brain an OpenClaw expert:
+  - *The playbook* (`plan_sequence/openclaw_playbook.py`), written from OpenClaw 2026.11.11's own docs and
+    PockPock's live runs. `CORE_RULES` go into every OpenClaw step message: run commands with `exec`
+    `awaitResults: true` and a `timeoutSeconds` (without it a command still running after 10 s returns only a
+    process `sessionId`, and a small model then stops or starts it again); poll a running command with `process`
+    `poll`; call deferred tools (on local Ollama models: `browser`, `computer`, MCP tools) through
+    `dispatch_action {"id", "args"}`; make real tool calls, never JSON in the reply; no interactive commands; on
+    Windows PowerShell rules (`;` not `&&`, `$env:`, UTF-8 `Out-File`). `ENTRIES` cover long commands, dev
+    servers (`background: true`, `timeoutSeconds: 0`, then check the URL), scaffolding (exact non-interactive
+    `flutter create`, `npm create vite@latest … -- --template …`, `create-next-app --yes`, Electron), tests,
+    Python venvs, the browser (`open` → `snapshot` with `query` → `act` with `kind` and `ref`, a new snapshot
+    after each page change, `text` to read, `ask_user` for a sign-in), the web, MCP (`<server>__<tool>`,
+    `tool_describe` then `dispatch_action`), skills (read the SKILL.md, never call a skill as a tool), files
+    (`edit {"path", "edits": [{"oldText", "newText"}]}`), desktop apps and git. Each entry has a `planner` note
+    and a `worker` note; `select()` picks the entries that fit a text (BM25 over their keywords). The planner
+    gets the notes for the task (`planner_notes`); each OpenClaw step message gets the core rules and the
+    worker notes for its goal and brief (`worker_notes`).
+  - *A live check* (`openclaw_bridge/capabilities.py`): before planning, the gateway asks OpenClaw what it
+    has (`gateway_turn.mjs` capabilities mode: `tools.effective` for the main session and `skills.status`;
+    read-only, no model runs; cached 5 minutes, 30 s after a failure). The planner is told the key tools
+    present, what is missing (for example no `web_search`, with the fallback: `web_fetch` of a DuckDuckGo HTML
+    results page or the browser), the MCP tools, the MCP servers that are not reachable (never planned with),
+    and the ready skills that fit the task, and is told to plan OpenClaw steps only with these.
+  - *Failure fixes* (`openclaw_playbook.FAILURES`, `runner.openclaw_retry`): a retry of an OpenClaw step looks
+    for known OpenClaw failures in the failed attempt (its errors, action results and reply): a tool call
+    written as text, a context overflow, a command left running, an action not approved, a command or file
+    not found, a wrong tool name, a stale browser ref, a timeout, a wrong encoding; and adds the matching fix
+    under "What went wrong last time and how to fix it".
 - **Carried out by OpenClaw.** For such a step the runner does not call the step model. It calls its
   `delegate` (`openclaw_bridge/step_delegate.py`) with `build_openclaw_prompt`: the whole task for context,
   this step's goal, the capsule, and the exact check ("PockPock checks afterwards that the file
   pubspec.yaml exists"). On a retry the message also says what the check found.
 - **The turn.** It is a normal OpenClaw turn in the run's folder (the open folder, or the task folder), in
-  one session per run (`pockpock-steps-<run id>`), so OpenClaw's long prompt stays cached in Ollama from
-  step to step. It uses the run's executor model (`ollama/<model>`, so one model serves both; a cloud
+  a session of its own for each step (`pockpock-steps-<run id>-<step id>`, `step_delegate.step_session`;
+  since 0.2.17, before that one per run): a step's attempts share it, and earlier steps' history cannot fill a
+  small model's context. OpenClaw's system prompt is the same for every session, so Ollama's prompt cache
+  still applies. It uses the run's executor model (`ollama/<model>`, so one model serves both; a cloud
   executor uses OpenClaw's default). Permission: Full access → `full`, Auto-review → `auto`, Default → `ask`.
   Before the turn the bridge's tool selector (`tool_selection.py`) ranks the user's skills and MCP servers
   against the step's message and offers OpenClaw only those that fit (it only hides; nothing switched off is

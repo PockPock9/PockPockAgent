@@ -2,8 +2,9 @@
 
 PockPock plans and checks; OpenClaw does the steps the step model's tools cannot (shell commands, installs,
 builds, the browser, apps). For such a step the sequence runner calls the delegate made here, which:
-- starts an OpenClaw turn in the run's folder, in one session per run (so OpenClaw's long prompt stays cached
-  in Ollama from step to step), with the run's permission (Full access -> full, Auto-review -> auto, Default -> ask:
+- starts an OpenClaw turn in the run's folder, in a fresh session for each step (its attempts share it, so a
+  retry sees what the failed attempt did; earlier steps' history cannot fill a small model's context; OpenClaw's
+  system prompt is the same for every session, so Ollama's prompt cache still applies), with the run's permission (Full access -> full, Auto-review -> auto, Default -> ask:
   OpenClaw asks the user before each action, through the same approval cards);
 - offers the step only the skills and MCP servers that fit it (the bridge's tool selector, as for a chat turn);
 - relays OpenClaw's tool lines, command details and approvals to the app as ``openclaw_*`` events, and stops
@@ -39,6 +40,12 @@ def openclaw_model(executor_model: str | None) -> str | None:
     return executor_model
 
 
+def step_session(run_id: str, step_id: str) -> str:
+    """The OpenClaw session for one step of a run (bridge.SESSION_ID: pockpock- prefix, at most 70 characters)."""
+    safe = "".join(char if char.isalnum() or char in "_-" else "-" for char in step_id)[:32] or "step"
+    return f"pockpock-steps-{run_id[:16]}-{safe}"
+
+
 def make_openclaw_delegate(
     bridge: OpenClawBridge,
     *,
@@ -52,10 +59,9 @@ def make_openclaw_delegate(
     mode = PERMISSION.get(permission_mode)
     if mode is None or not bridge.available()[0]:
         return None
-    session = f"pockpock-steps-{run_id[:16]}"
-
     async def delegate(*, step: dict, prompt: str, run_id: str, attempt: int, waiting) -> dict[str, Any]:
         step_id = str(step.get("id", ""))
+        session = step_session(run_id, step_id)
         turn = None
         # The skills and MCP servers this step needs, chosen from its goal and brief; None leaves OpenClaw's own set.
         selection = await asyncio.to_thread(bridge.select_tools, session, prompt)

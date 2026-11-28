@@ -143,7 +143,7 @@ class DelegateTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             delegate = make_openclaw_delegate(bridge, run_id="a" * 32, folder=Path(tmp), permission_mode="full-access", executor_model="qwen3.5:9b", emit=emitted.append)
             result = await delegate(step={"id": "test"}, prompt="run tests", run_id="a" * 32, attempt=1, waiting=Waiting)
-        self.assertEqual(bridge.started[0][:3], ("pockpock-steps-" + "a" * 16, "full", "qwen3.5:9b"))
+        self.assertEqual(bridge.started[0][:3], ("pockpock-steps-" + "a" * 16 + "-test", "full", "qwen3.5:9b"))
         codes = [call.get("exit_code") for call in result["tool_calls"] if "exit_code" in call]
         self.assertEqual(codes, [0])
         self.assertEqual(result["errors"], [])

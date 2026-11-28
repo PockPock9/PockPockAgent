@@ -151,6 +151,7 @@ from projects.agent_extensions.api import create_router as create_extensions_rou
 from projects.agent_extensions.service import ExtensionService
 from projects.openclaw_bridge.api import create_router as create_openclaw_router
 from projects.openclaw_bridge.bridge import OpenClawBridge, OpenClawConfig
+from projects.openclaw_bridge.capabilities import CapabilityCache
 from projects.openclaw_bridge.step_delegate import make_openclaw_delegate
 from projects.openclaw_bridge.tool_selection import OpenClawToolSelector
 from projects.agent_tools.tool_retriever import OllamaEmbedder
@@ -920,6 +921,8 @@ def _openclaw_tool_catalog() -> dict[str, Any]:
     return {"skills": skills, "mcp": servers}
 
 
+# What OpenClaw can really use here (tools, ready skills, reachable MCP), told to the planner before each plan.
+OPENCLAW_CAPABILITIES = CapabilityCache(OPENCLAW_BRIDGE)
 OPENCLAW_BRIDGE.tool_selector = OpenClawToolSelector(_openclaw_tool_catalog, embedder=OllamaEmbedder(OLLAMA_URL))
 api.include_router(create_cloud_router(CLOUD_REGISTRY))
 
@@ -1559,6 +1562,8 @@ async def plan_sequence_agent_task(payload: AgentPlanPayload, request: Request):
             router.valves.code_model,
         ]
         default_model = next((name for name in coder_choices if name in capable_names), default_model)
+    openclaw_ok = OPENCLAW_BRIDGE.available()[0]
+    capabilities = await asyncio.to_thread(OPENCLAW_CAPABILITIES.get) if openclaw_ok else None
     try:
         # The planner makes a plan call and a fix-up call; each may take up to 600 s, or 900 s on a
         # large model (planner/app.py planning_timeout), so allow both.
@@ -1575,7 +1580,9 @@ async def plan_sequence_agent_task(payload: AgentPlanPayload, request: Request):
                 "workspace_path": payload.workspace_path,
                 "permission_mode": payload.permission_mode,
                 # OpenClaw can take steps that need a shell, installs or the browser (openclaw_agent).
-                "openclaw_available": OPENCLAW_BRIDGE.available()[0],
+                "openclaw_available": openclaw_ok,
+                # What it has on this PC right now, so the plan uses only real tools, skills and MCP servers.
+                "openclaw_capabilities": capabilities.summary(task) if capabilities else None,
               }, headers={"X-PockPock-Internal-Token": os.environ.get("POCKPOCK_INTERNAL_TOKEN", "")}) as response:
                 result = await response.json()
                 if response.status >= 400:

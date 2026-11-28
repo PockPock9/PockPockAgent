@@ -44,6 +44,7 @@ from typing import Any, Callable
 from projects.agent_tools.registry import registered_tool_specs
 from projects.agent_tools.tool_retriever import estimate_tokens
 
+from . import openclaw_playbook
 from .capsule import build_capsule
 from .contracts import (
     MAX_STEP_RETRIES,
@@ -333,12 +334,24 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
     if done_when:
         lines.append(f"PockPock checks afterwards that {done_when}. Make sure that is true, with exactly that file name.")
     lines.append("Work in the current folder. Do not do the other steps of the plan.")
-    if sys.platform == "win32":
-        # Windows PowerShell's ">" writes UTF-16; PockPock reads it, but other programs often cannot.
-        lines.append("On Windows, save command output as UTF-8, for example: python script.py | Out-File -Encoding utf8 output.txt")
+    # The playbook (openclaw_playbook.py): how to use OpenClaw's tools without the failures seen in live runs
+    # (commands left running after 10 s, browser called directly instead of through dispatch_action, UTF-16 files).
+    step_text = f"{step.get('goal', '')} {step.get('instructions') or ''}"
+    lines += ["", openclaw_playbook.worker_notes(step_text, windows=sys.platform == "win32")]
     if retry:
         lines += ["", retry.strip()]
     return "\n".join(lines)
+
+
+def openclaw_retry(step: dict, detail: str, step_result: dict) -> str:
+    """The retry message for an OpenClaw step: what the check found, plus the playbook's fix for each known OpenClaw
+    failure in the attempt (its errors, its actions' results and its reply)."""
+    trace = " ".join([detail, *map(str, step_result.get("errors") or []), *(str(call.get("output") or "") for call in step_result.get("tool_calls") or [])])
+    fixes = openclaw_playbook.diagnose(trace)
+    text = retry_instruction(step, detail)
+    if fixes:
+        text += "\n\nWhat went wrong last time and how to fix it:\n" + "\n".join(f"- {fix}" for fix in fixes)
+    return text
 
 
 def _extract_values(tool_calls: list[dict]) -> dict[str, str]:
@@ -745,7 +758,7 @@ class SequenceRunner:
                     if OPENCLAW_STEP_TOOL in step.get("tools_allowed", []):
                         if self._delegate is None:
                             raise RuntimeError("OpenClaw is not available for this run, so this step cannot be carried out")
-                        retry = retry_instruction(step, last_detail) if attempts > 1 else ""
+                        retry = openclaw_retry(step, last_detail, step_result) if attempts > 1 else ""
                         openclaw_prompt = build_openclaw_prompt(task=task, step=step, capsule_text=capsule_text, retry=retry)
                         step_result = await self._within_budget(
                             self._delegate(step=step, prompt=openclaw_prompt, run_id=run_id, attempt=attempts, waiting=self.waiting_for_user),

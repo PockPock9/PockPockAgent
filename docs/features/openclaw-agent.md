@@ -11,7 +11,9 @@ There is one agent, **PockPock Agent**. It picks a strong model to plan each tas
 | PockPock (planner model) | Plans the task: steps, the tools for each, a detailed brief (`instructions`: exact commands, URLs, file names, what to report) and a check in code |
 | PockPock (step model) | Does file, document, research and patch steps with its own tools |
 | OpenClaw | Does the steps it is handed, in the task folder, with the step model, offered only the skills and MCP servers that fit the step |
-| PockPock (verifier) | Checks every step's result in code, never on OpenClaw's word; a failed step is tried again with the failure shown |
+| PockPock (verifier) | Checks every step's result in code, never on OpenClaw's word; a failed step is tried again with the failure shown and the playbook's fix for it |
+
+PockPock plans with a playbook of OpenClaw's tools and their pitfalls, and with a live check of the tools, skills and MCP servers OpenClaw has on this PC; see [Plan-and-Sequence](plan-and-sequence.md#openclaw-steps-openclaw_agent-since-0216).
 
 OpenClaw's permission for its steps follows PockPock Agent's permission: **Default** → `ask` (every action waits for you), **Auto-review** → `auto`, **Full access** → `full`. Its approval cards, actions and command details appear in the run.
 

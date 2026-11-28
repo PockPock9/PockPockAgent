@@ -44,7 +44,7 @@ MAX_EVENT_BYTES = 1024 * 1024
 MAX_TRACKED_SESSIONS = 300
 ABORT_GRACE_SECONDS = 8
 HELPER_PATH = Path(__file__).with_name("gateway_turn.mjs")
-TERMINAL_EVENTS = frozenset({"final", "error", "status_result"})
+TERMINAL_EVENTS = frozenset({"final", "error", "status_result", "capabilities_result"})
 
 
 class OpenClawError(Exception):
@@ -376,6 +376,33 @@ class OpenClawBridge:
                 if event.get("type") == "error":
                     return {**offline, "detail": str(event.get("message") or "The OpenClaw gateway is not reachable.")}
             return {**offline, "detail": "The OpenClaw gateway did not answer. Start it with: openclaw gateway start"}
+        finally:
+            turn.close()
+
+    def request_capabilities(self, timeout_seconds: float = 45) -> dict[str, Any] | None:
+        """OpenClaw's effective tools and skill status (capabilities.py), or None. Read-only: no model runs and no
+        turn slot is taken."""
+        if not self.available()[0]:
+            return None
+        try:
+            process = self._spawn(self._command())
+        except OSError:
+            return None
+        turn = OpenClawTurn(process, lambda: None)
+        turn.start({"type": "start", "capabilities": True, "agent": self.config.agent, "sessionId": "pockpock-capabilities"})
+        deadline = time.monotonic() + timeout_seconds
+        try:
+            while time.monotonic() < deadline:
+                event = turn.next_event(1.0)
+                if event is False:
+                    continue
+                if event is None:
+                    return None
+                if event.get("type") == "capabilities_result":
+                    return event
+                if event.get("type") == "error":
+                    return None
+            return None
         finally:
             turn.close()
 
