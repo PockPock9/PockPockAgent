@@ -11,8 +11,20 @@ class OpenClawOfferTests(unittest.TestCase):
         without = app.build_sequence_plan_prompt("Build a Flutter app", tools, None, "full-access")
         offered = app.build_sequence_plan_prompt("Build a Flutter app", tools + [app.OPENCLAW_STEP_TOOL], None, "full-access", openclaw=True)
         self.assertNotIn("openclaw_agent hands", without)
-        self.assertIn("openclaw_agent hands a whole step to the OpenClaw agent", offered)
+        self.assertIn("openclaw_agent hands a whole step to OpenClaw", offered)
+        # The planner is told to brief OpenClaw with exact commands and to split long jobs into checked steps.
+        self.assertIn("give the exact commands in order", offered)
+        self.assertIn("split a long job", offered)
+        self.assertIn("Write instructions for every step", offered)
         self.assertIn("Writing, reading and editing files never need it", offered)
+
+    def test_automatic_planner_is_not_the_step_model(self):
+        auto = app.SequencePlanRequest(task="x", capable_models=["m"], default_model="m", planner_model="auto", preferred_model="qwen3.5:9b")
+        self.assertIsNone(app.requested_planner(auto))
+        chosen = app.SequencePlanRequest(task="x", capable_models=["m"], default_model="m", planner_model="big", preferred_model="qwen3.5:9b")
+        self.assertEqual(app.requested_planner(chosen), "big")
+        one_model = app.SequencePlanRequest(task="x", capable_models=["m"], default_model="m", preferred_model="qwen3.5:9b")
+        self.assertEqual(app.requested_planner(one_model), "qwen3.5:9b")
 
     def test_the_request_defaults_to_no_openclaw(self):
         payload = app.SequencePlanRequest(task="x", capable_models=["m"], default_model="m")

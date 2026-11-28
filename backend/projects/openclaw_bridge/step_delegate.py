@@ -3,7 +3,9 @@
 PockPock plans and checks; OpenClaw does the steps the step model's tools cannot (shell commands, installs,
 builds, the browser, apps). For such a step the sequence runner calls the delegate made here, which:
 - starts an OpenClaw turn in the run's folder, in one session per run (so OpenClaw's long prompt stays cached
-  in Ollama from step to step), with the run's permission (Full access -> full, Auto-review -> auto);
+  in Ollama from step to step), with the run's permission (Full access -> full, Auto-review -> auto, Default -> ask:
+  OpenClaw asks the user before each action, through the same approval cards);
+- offers the step only the skills and MCP servers that fit it (the bridge's tool selector, as for a chat turn);
 - relays OpenClaw's tool lines, command details and approvals to the app as ``openclaw_*`` events, and stops
   the step's clock while an approval waits for the user;
 - returns a step result for the code check: one entry per OpenClaw action, the last command's exit code
@@ -21,7 +23,7 @@ from typing import Any, Callable
 
 from .bridge import OpenClawBridge, OpenClawError
 
-PERMISSION = {"full-access": "full", "auto-review": "auto"}
+PERMISSION = {"full-access": "full", "auto-review": "auto", "default": "ask"}
 BUSY_RETRIES = 10
 BUSY_WAIT_SECONDS = 2.0
 
@@ -46,7 +48,7 @@ def make_openclaw_delegate(
     executor_model: str | None,
     emit: Callable[[dict], None],
 ) -> Callable | None:
-    """The runner's ``delegate``, or None when OpenClaw cannot run steps (not installed, or Default permission)."""
+    """The runner's ``delegate``, or None when OpenClaw cannot run steps (not installed, or an unknown permission)."""
     mode = PERMISSION.get(permission_mode)
     if mode is None or not bridge.available()[0]:
         return None
@@ -55,9 +57,11 @@ def make_openclaw_delegate(
     async def delegate(*, step: dict, prompt: str, run_id: str, attempt: int, waiting) -> dict[str, Any]:
         step_id = str(step.get("id", ""))
         turn = None
+        # The skills and MCP servers this step needs, chosen from its goal and brief; None leaves OpenClaw's own set.
+        selection = await asyncio.to_thread(bridge.select_tools, session, prompt)
         for wait in range(BUSY_RETRIES + 1):
             try:
-                turn = await asyncio.to_thread(bridge.start_turn, session, prompt, mode, openclaw_model(executor_model), None, str(folder))
+                turn = await asyncio.to_thread(bridge.start_turn, session, prompt, mode, openclaw_model(executor_model), selection, str(folder))
                 break
             except OpenClawError as err:
                 # The previous turn (this step's last attempt) may still be closing its process, or the user's

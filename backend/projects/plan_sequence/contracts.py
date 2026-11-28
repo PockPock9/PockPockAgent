@@ -24,7 +24,7 @@ import re
 
 from typing import Annotated, Literal, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from projects.agent_tools.artifacts import TEXT_ARTIFACT_EXTENSIONS
 from projects.agent_tools.registry import registered_tool_contracts
@@ -41,6 +41,8 @@ MAX_STEPS = 15
 MAX_CAPSULE_TOKENS = 400
 MAX_STEP_RETRIES = 2
 MAX_TOOLS_PER_STEP = 3
+#: Longest step brief kept (SequenceStep.instructions); longer briefs are cut, not rejected.
+MAX_INSTRUCTIONS_CHARS = 1500
 SEQUENCE_CONTRACT_VERSION = 1
 
 #: The original request is always available to every step under this key.
@@ -122,6 +124,18 @@ class SequenceStep(BaseModel):
     inputs: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
         default_factory=list, max_length=10
     )
+    # The planner's detailed brief for the worker: exact commands, URLs, file names, what to report.
+    # Optional; an openclaw_agent step is sent it as its instructions. Over-long briefs are shortened, not
+    # rejected, so a thorough planner never loses its whole plan over one step.
+    instructions: str | None = None
+
+    @field_validator("instructions", mode="before")
+    @classmethod
+    def shorten_instructions(cls, value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text[:MAX_INSTRUCTIONS_CHARS].rstrip() or None
 
     @model_validator(mode="after")
     def validate_tools_unique(self):
@@ -363,8 +377,9 @@ def repair_requested_formats(raw: object, *, task: str) -> object:
         old_path = _step_path(spare)
         new_path = old_path[:old_path.rfind(".")] + ext
         spare["done_condition"]["path"] = new_path
-        if isinstance(spare.get("goal"), str):
-            spare["goal"] = spare["goal"].replace(old_path, new_path)
+        for field in ("goal", "instructions"):
+            if isinstance(spare.get(field), str):
+                spare[field] = spare[field].replace(old_path, new_path)
         produced.discard(old_path.lower()[old_path.rfind("."):])
         produced.add(ext)
     return raw

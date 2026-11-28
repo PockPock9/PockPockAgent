@@ -283,6 +283,25 @@ def build_execution_prompt(task: str, plan: list[str], model_prompt: object) -> 
     )[:4_000]
 
 
+# What the planner is told about OpenClaw, the agent PockPock commands for steps its own tools cannot do.
+# PockPock is the brain (it plans, briefs and checks); OpenClaw is the hands (shell, browser, apps, skills, MCP).
+OPENCLAW_PLANNING_GUIDE = (
+    "openclaw_agent hands a whole step to OpenClaw, the agent that works on this computer for PockPock. OpenClaw can run "
+    "any shell command (PowerShell on Windows), install packages and tools, create, build, run and test projects "
+    "(npm, flutter, python, pytest), operate a real browser (open pages, sign in, click, fill forms, download), search "
+    "and read the web, open desktop apps, and use the user's installed skills and MCP servers. Use openclaw_agent as a "
+    "step's only tool, and only for a step the other tools cannot do: running, installing, building or testing, the "
+    "browser or the web, an app, or a skill or MCP server. Writing, reading and editing files never need it. "
+    "OpenClaw is a small local model too, so brief it like a careful assistant: in instructions give the exact commands "
+    "in order (for example: run `flutter create todo_app`, then `cd todo_app`, then `flutter test`), the exact URL and "
+    "what to look for or fill in, the exact file names to create, and what to report back; never leave it to work out "
+    "the approach. Keep each OpenClaw step to one outcome; split a long job (scaffold, then install, then build, then "
+    "test) into several steps so each is checked. Give it a concrete done_condition (a file it must create, a file "
+    "that must contain a value, or a command that must exit 0), because its result is checked like any step. "
+    "A step that runs tests only to see them fail is checked with no_error, never command_exit_0. "
+)
+
+
 def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path: str | None, permission_mode: str, openclaw: bool = False) -> str:
     """Ask the planner model for a validated sequence plan (Plan-and-Sequence P3)."""
     tools = ", ".join(tool_names)
@@ -291,7 +310,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
         "Return JSON only, with this shape: "
         '{"contract_version": 1, "task": "<the request>", "steps": [{"id": "find-invoices", "goal": "<one sentence>", '
         '"tools_allowed": ["<tool>"], "budget_tokens": 4000, "budget_seconds": 300, '
-        '"done_condition": {"type": "file_exists", "path": "summary.md"}, "inputs": ["task"]}]}. '
+        '"done_condition": {"type": "file_exists", "path": "summary.md"}, "inputs": ["task"], '
+        '"instructions": "<how to do it: exact commands, URLs, file names, what to report>"}]}. '
         "Rules: 2-15 sequential steps, in execution order: as few as the task needs (5-15 for a larger task). Each step id is lowercase letters, digits, dashes or underscores "
         "(max 32 characters) and unique. Each goal is one sentence (max 280 characters) stating only what that step achieves. "
         "Each tools_allowed lists 1-3 tools, drawn only from this list: "
@@ -305,12 +325,7 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
             if workspace_path else ""
         )
         + (
-            "openclaw_agent hands a whole step to the OpenClaw agent, which can run any shell command, install packages, "
-            "use a real browser (sign in, click, fill forms), open apps and use the user's accounts. Use it as a step's only tool, "
-            "and only for a step the other tools cannot do: running or building a project (npm install, flutter create, pytest), "
-            "installing tools, or acting in a browser or app. Writing, reading and editing files never need it. Give it a concrete "
-            "done_condition (a file it must create, or a command that must exit 0), because its result is checked like any step. "
-            "A step that runs tests only to see them fail is checked with no_error, never command_exit_0. "
+            OPENCLAW_PLANNING_GUIDE
             if openclaw else ""
         )
         + "A file_contains pattern is text the finished file really contains (a function name, a heading, a value), "
@@ -326,6 +341,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
         "A plan with an uncheckable done-condition is invalid and rejected. "
         'Each inputs lists earlier step ids, or "task" for the original request; never a later step and never an unknown id. '
         "Keep each step small enough for a small model: one clear goal, at most 3 tools, a short output. "
+        "Write instructions for every step: the concrete how (exact file names and their sections, the commands to run, "
+        "URLs to open, the values to use), in at most 1,200 characters, so the model doing the step does not have to guess. "
         f"Workspace: {workspace_path or 'a new temporary task workspace'}. "
         f"Permission: {permission_mode}. User request: {task}"
     )
@@ -506,6 +523,14 @@ async def plan(payload: PlanRequest):
         raise HTTPException(status_code=502, detail=f"Planner service could not produce a usable plan: {err}") from err
 
 
+def requested_planner(payload: SequencePlanRequest) -> str | None:
+    """The planner the request names. "auto" (PockPock Agent's default) names none, so routing picks the strongest
+    installed model; without a planner_model the model doing the steps plans too (the one-model behaviour)."""
+    if payload.planner_model == "auto":
+        return None
+    return payload.planner_model or payload.preferred_model
+
+
 @app.post("/plan-sequence", dependencies=[Depends(require_internal_token)])
 async def plan_sequence(payload: SequencePlanRequest):
     """Plan one task as a validated sequence plan (Plan-and-Sequence P3).
@@ -522,7 +547,7 @@ async def plan_sequence(payload: SequencePlanRequest):
     try:
         planner_model, planner_reason = choose_planner_model(
             installed,
-            preferred=payload.planner_model or payload.preferred_model,
+            preferred=requested_planner(payload),
             fallback=payload.default_model,
             profiles=profiles,
         )
@@ -542,7 +567,8 @@ async def plan_sequence(payload: SequencePlanRequest):
     image_available = await image_engine_running()
     folder_has_files = open_folder_has_files(payload.workspace_path)
     tool_names = sorted(name for name in registered_tool_contracts() if image_available or name != "generate_local_image")
-    openclaw = payload.openclaw_available and payload.permission_mode != "default"
+    # In Default permission OpenClaw asks the user before each action (its "ask" mode), so it is offered in every mode.
+    openclaw = payload.openclaw_available
     if openclaw:
         tool_names.append(OPENCLAW_STEP_TOOL)
     prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw)

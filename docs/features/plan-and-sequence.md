@@ -35,13 +35,21 @@ automatically (the user retries from the failed step).
 
 ## User flow
 
-1. In PockPock Agent, the model menu has a **Planning** section: **One model
-   plans and works** (the default, the editable plan as before), or **Plan in
-   steps with** a connected cloud model (for example an NVIDIA NIM model) or
-   a local model. The model above it in the menu does the steps. The model
-   pill then reads "… · steps planned by <planner>".
+1. In PockPock Agent, the model menu has a **Planning** section:
+   **Automatic** (the default since 0.2.17), **Plan in steps with** a
+   connected cloud model (for example an NVIDIA NIM model) or a local model,
+   or **One model plans and works** (the editable plan as before; tasks with
+   attached documents also use it). The model above it in the menu does the
+   steps. The model pill reads "… · planned automatically" or "… · steps
+   planned by <planner>". Settings saved before 0.2.17 (no choice, or the
+   old empty "one model" value) read as Automatic (`desktop/src/lib/planning.ts`).
 2. The app asks the gateway for a step plan (`POST /api/agents/plan-sequence`
-   with `planner_model`, and `preferred_model` for the steps).
+   with `planner_model` — `auto`, or a model name — and `preferred_model` for
+   the steps). With `auto` the planner service names no preferred planner, so
+   `choose_planner_model` picks: `POCKPOCK_PLAN_SEQUENCE_PLANNER_MODEL` if
+   installed, else Qwen3.6-35B-A3B if installed, else the gateway's default
+   model, else the largest installed tool-capable model. A cloud model plans
+   only when chosen by name (`planner.app.requested_planner`).
 3. The **Plan in steps** card shows each step, each step's check in plain
    words, who plans and who works, and, when a cloud model is involved, that
    the request, the plan and each step's results (file names and short
@@ -178,14 +186,22 @@ returns `approved_plan_hash` only. `POST /api/agents/run-sequence` with
 
 ### OpenClaw steps: `openclaw_agent` (since 0.2.16)
 
-PockPock plans and checks; OpenClaw does the steps that the step model's tools cannot: running or building a
-project (`npm install`, `flutter create`, `pytest`), installing tools, or acting in a browser or app.
+PockPock plans and checks; OpenClaw does the steps that the step model's tools cannot: running, installing,
+building or testing a project (`npm install`, `flutter create`, `pytest`), the browser or the web, an app, or a
+skill or MCP server. Since 0.2.17 this is the only way the app uses OpenClaw (it is no longer a separate mode).
 
 - **Offered only when possible.** The gateway sends `openclaw_available` to the planner (OpenClaw is
-  installed and its bridge can start). The planner offers `openclaw_agent` only then, and not in Default
-  permission. The prompt says to use it as a step's only tool, never for writing, reading or editing files,
-  and with a concrete done-condition. `validate_sequence_plan` accepts the name and makes it the step's only
-  tool.
+  installed and its bridge can start). The planner offers `openclaw_agent` only then, in every permission
+  (since 0.2.17 also Default, where OpenClaw asks before each action). The prompt
+  (`planner.app.OPENCLAW_PLANNING_GUIDE`) lists what OpenClaw can do, says to use it as a step's only tool and
+  never for writing, reading or editing files, to keep each OpenClaw step to one outcome (scaffold, install,
+  build and test as separate checked steps), to give a concrete done-condition, and to brief it in
+  `instructions`. `validate_sequence_plan` accepts the name and makes it the step's only tool.
+- **The brief (`instructions`, since 0.2.17).** Every step may carry the planner's detailed instructions: the
+  exact commands in order, the URL and what to look for or fill in, the exact file names, and what to report.
+  It is optional, at most 1,500 characters (`MAX_INSTRUCTIONS_CHARS`; a longer brief is shortened, not
+  rejected), and is part of the plan's hash. `build_openclaw_prompt` and `build_step_prompt` add it under
+  "How to do it (from the planner):". A repair that renames a step's file renames it in the brief too.
 - **Carried out by OpenClaw.** For such a step the runner does not call the step model. It calls its
   `delegate` (`openclaw_bridge/step_delegate.py`) with `build_openclaw_prompt`: the whole task for context,
   this step's goal, the capsule, and the exact check ("PockPock checks afterwards that the file
@@ -193,7 +209,10 @@ project (`npm install`, `flutter create`, `pytest`), installing tools, or acting
 - **The turn.** It is a normal OpenClaw turn in the run's folder (the open folder, or the task folder), in
   one session per run (`pockpock-steps-<run id>`), so OpenClaw's long prompt stays cached in Ollama from
   step to step. It uses the run's executor model (`ollama/<model>`, so one model serves both; a cloud
-  executor uses OpenClaw's default). Permission: Full access → `full`, Auto-review → `auto`.
+  executor uses OpenClaw's default). Permission: Full access → `full`, Auto-review → `auto`, Default → `ask`.
+  Before the turn the bridge's tool selector (`tool_selection.py`) ranks the user's skills and MCP servers
+  against the step's message and offers OpenClaw only those that fit (it only hides; nothing switched off is
+  switched on).
 - **What the app sees.** OpenClaw's tool lines, command details and approval cards appear in the run as
   `openclaw_step`, `openclaw_tool`, `openclaw_tool_detail`, `openclaw_approval` and
   `openclaw_approval_resolved` events, handled like an OpenClaw chat (`handleClawEvent` in
@@ -204,7 +223,7 @@ project (`npm install`, `flutter create`, `pytest`), installing tools, or acting
   error only when the turn itself failed. The done-condition is then verified as for any step, with up to
   two retries. An OpenClaw step may take up to 900 seconds per attempt; the run's 15-minute limit still
   applies.
-- **When OpenClaw cannot run** (not installed, busy with another chat, Default permission), the step fails
+- **When OpenClaw cannot run** (not installed, or busy with another turn), the step fails
   with that reason and the run asks for a replan.
 - **Live run fixes (2026-11-28).** OpenClaw knows local models by their bare name (`qwen3.5:9b`). A new
   attempt waits up to 20 s for the previous turn to release OpenClaw. A turn that could not start reports its

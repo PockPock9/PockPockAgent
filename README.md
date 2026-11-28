@@ -5,7 +5,7 @@
 [![CI](https://github.com/PockPock9/PockPockAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/PockPock9/PockPockAgent/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockPock Agent**, chats with models running on your own PC and runs agents that plan and carry out tasks: reading and writing files, researching public websites, driving a browser, and, with the OpenClaw engine, operating the PC itself. Everything runs locally through [Ollama](https://ollama.com): prompts and replies stay on your PC and are never written to telemetry. Cloud models (NVIDIA NIM, OpenAI, Claude, Alibaba) are optional and used only when you pick one.
+PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockPock Agent**, chats with models running on your own PC and runs agents that plan and carry out tasks: reading and writing files, researching public websites, driving a browser, and, through OpenClaw, operating the PC itself (commands, installs, apps). Everything runs locally through [Ollama](https://ollama.com): prompts and replies stay on your PC and are never written to telemetry. Cloud models (NVIDIA NIM, OpenAI, Claude, Alibaba) are optional and used only when you pick one.
 
 **[Download PockPock Agent](https://github.com/PockPock9/PockPockAgent/releases/latest)** for Windows or Mac, open it, and press **Set up PockPock**. Setup installs everything else. See [Install](#install).
 
@@ -15,13 +15,13 @@ PockPock is a local AI workspace for Windows and macOS. Its desktop app, **PockP
 
 ## Highlights
 
-**Three ways to work, one window.** Chat with the best local model for each message, or hand a task to an agent: **PockPock Agent** (plans first, works in a task folder) or **OpenClaw** (works directly on your computer).
+**Two ways to work, one window.** Chat with the best local model for each message, or hand a task to **PockPock Agent**: it picks a strong model to plan the task in checked steps, then does each step with its own tools or has **OpenClaw** do it on your computer (commands, installs, the browser, apps, skills and MCP servers).
 
 **You approve the plan before anything runs.** PockPock Agent writes a plan with steps, success checks and the files it will deliver, and a reviewer checks it. You can approve it, edit it, or decline it.
 
 ![Plan card with pre-checks, a question to answer, steps and success checks](docs/images/agent-plan.png)
 
-**Plan in steps with a stronger model.** In PockPock Agent's model menu, **Planning** lets a stronger model (a connected cloud model or a large local one) write the plan; each step then runs with a short prompt and only the tools it needs, and must pass its check before the next one starts. See [Plan in steps](docs/features/plan-and-sequence.md).
+**Planned in steps, automatically.** PockPock Agent's **Planning** is **Automatic** by default: the strongest model on your PC writes a detailed step plan, with exact instructions for each step; each step then runs with a short prompt and only the tools it needs, and must pass its check before the next one starts. The model menu can also name the planner (a connected cloud model or a local one) or use **One model plans and works**. See [Plan in steps](docs/features/plan-and-sequence.md).
 
 **Every change shows exactly what it does.** File changes come with their diff, commands with the exact command line. You allow them once or deny them, or pick a permission mode that allows them without asking.
 
@@ -98,7 +98,7 @@ PockPock runs on **Windows 10/11 (64-bit)** and **macOS 12 or later** (Apple sil
 |---|---|---|
 | PockPock backend (always) | Python 3.12 (Windows: from python.org or winget; Mac: through uv, into PockPock's own folder), the PockPock services, an isolated browser for agent web tasks | about 600–700 MB |
 | Ollama and models | Ollama plus the AI model (`qwen3.5:4b`, `qwen3.5:9b` or `qwen3.5:27b`) and `qwen3.5:2b` (Smart Router classifier) | about 7 GB with `4b`, 10 GB with `9b` |
-| OpenClaw engine | Node.js (if needed), OpenClaw, the PockPock permission plugin, and a list of OpenClaw skills you can untick | about 400 MB |
+| OpenClaw (does PockPock Agent's command, browser and app steps) | Node.js (if needed), OpenClaw, the PockPock permission plugin, and a list of OpenClaw skills you can untick | about 400 MB |
 
 3. When the installs finish, setup **starts every service and checks it**: each service must answer its health check, Ollama must produce a short test reply, and the PockPock API must respond. Only then does it say "PockPock is ready". If a check fails, setup names the service; open **Services** to read its log and press **Try again**.
 
@@ -121,8 +121,9 @@ The window (**Agent Studio**) has an icon rail on the far left (Tasks, Workshop,
 - **The Inspector** (**Ctrl+Shift+E**) shows the model, the context used, the permission and the files the task read, changed or created; its **Files** and **Terminal** tabs show the open folder and open the terminal.
 - **The engine switch** at the top of a task chooses who works on it:
   - **Chat** answers directly with the best local model.
-  - **PockPock Agent** proposes a plan, checked first against the folder and the permission (files found, tools allowed, anything unclear). If it has questions, a dialog asks them one per page, with suggested answers and one **Submit answers** at the end. You can edit, reorder or add steps, then **Approve and run** or **Decline**. It works in a task folder (the open folder, or a new temporary one) and shows each step, changed files, sources it read, and files it produced. While it works, the composer takes a **note** that the agent reads at its next step. A failed run can **Retry from step N**. **Plan in steps** (the model menu's Planning section) lets a stronger model, such as a connected NVIDIA NIM model, write a checked step plan that a local model carries out one step at a time; see [Plan-and-Sequence](docs/features/plan-and-sequence.md).
-  - **OpenClaw** is an agent that runs directly on this PC: commands, files, the browser, mouse and keyboard. It works in the open folder (or, with none, in its own workspace). Its permission picker sets what it may do without asking: **Ask first**, **Auto-approve safe**, **Full access**, or **Full auto** (Full access that keeps going on its own, without stopping to ask, for up to 4 hours). Its model menu can also download an optional **uncensored** Qwen 3.5 9B (refusals removed).
+  - **PockPock Agent** plans the task and carries it out. By default (**Planning → Automatic**) the strongest model on this PC writes a **Plan in steps**: each step with a goal, exact instructions and a check in code. You approve or decline the plan as a whole. Each step then runs with the model in the model menu and only that step's tools, or is handed to **OpenClaw** when it needs commands, installs, builds, the browser, an app, a skill or an MCP server; OpenClaw works in the same task folder, and its actions and approval cards appear in the run. A failed step is tried again with the failure shown, and a failed run can **Retry from step N**. **One model plans and works** (in the Planning menu) keeps the earlier plan you can edit; tasks with attached documents use it. See [Plan-and-Sequence](docs/features/plan-and-sequence.md).
+  - The permission picker (**Default**, **Auto-review**, **Full access**) also sets what OpenClaw may do in its steps: ask before every action, run read-only commands on its own, or run anything without asking. The model menu can download an optional **uncensored** Qwen 3.5 9B (refusals removed) to do the steps.
+  - Until 0.2.16 OpenClaw was a separate engine; a saved OpenClaw choice now opens PockPock Agent, and earlier OpenClaw replies are still shown.
 - **Theme**: **Settings → Theme** switches between **PockPock Dark** (the default), **Volt**, **Storm**, **Feather** (light) and **System** (follows your computer's light or dark mode). Every theme meets WCAG AA contrast. While an agent works, the PockPock mark's bolt pulses next to what it is doing.
 - **Approvals** appear as cards in the conversation with **Allow once**, **Allow for this task** (the same kind of action for the rest of the task: any file change, the same browser action, or in OpenClaw the same command or tool) and **Deny**.
 - **Report** (the flag under a reply) records a reply that hung, failed or was wrong, with an optional description. Personal details such as your user folder and email are hidden first, and you see exactly what is saved. Reports stay on your PC; review, change or delete them on the **Maintenance** page.
@@ -160,7 +161,7 @@ PockPock Agent is an Electron app that talks to a local API (the **gateway**, `1
 | Browser automation | 8774 | Isolated Chromium for agent web tasks and browser recipes |
 | Local MCP | 8776 | Runs the MCP servers you added, once, for the agents |
 | Ollama | 11434 | Runs the models |
-| OpenClaw gateway | 18810 | The OpenClaw engine (optional) |
+| OpenClaw gateway | 18810 | OpenClaw, which does PockPock Agent's command, browser and app steps (optional) |
 
 ### Smart Router
 

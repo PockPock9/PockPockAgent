@@ -31,10 +31,12 @@ function knownEngine(engine: Message['engine']): Message['engine'] {
   return (engine as string) === 'nemoclaw' ? 'openclaw' : engine
 }
 
-/** Settings saved before 0.2.17 may still choose NemoClaw: PockPock Agent takes its place. */
+/** Settings saved before 0.2.17 may still choose NemoClaw or OpenClaw as the engine: PockPock Agent takes their place
+ * (it commands OpenClaw for its steps). An empty planning choice reads as Automatic (lib/planning.ts). */
 export function migrateSettings(stored: Settings): Settings {
   const { nemoclaw: _nemoclaw, ...services } = (stored.services ?? {}) as Settings['services'] & { nemoclaw?: boolean }
-  return { ...stored, engine: (stored.engine as string) === 'nemoclaw' ? 'agent' : stored.engine, ...(stored.services ? { services } : {}) }
+  const engine = (stored.engine as string) === 'nemoclaw' || stored.engine === 'openclaw' ? 'agent' : stored.engine
+  return { ...stored, engine, ...(stored.services ? { services } : {}) }
 }
 
 /** Image bytes and partial streaming state are not worth saving. */

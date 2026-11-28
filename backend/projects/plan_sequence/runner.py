@@ -218,6 +218,14 @@ def describe_done_condition(condition: object) -> str:
     return ""
 
 
+def _brief(step: object) -> list[str]:
+    """The planner's detailed instructions for a step, as prompt lines (none when it wrote none)."""
+    text = step.get("instructions") if isinstance(step, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return []
+    return ["", "How to do it (from the planner):", text.strip()]
+
+
 def build_step_prompt(
     *,
     task: str,
@@ -238,6 +246,7 @@ def build_step_prompt(
         "",
         f"Task: {task}",
         f"Step {step_id}: {goal}",
+        *_brief(step),
         "",
         "State capsule (pointers from earlier steps — re-read any file you "
         "need instead of trusting a summary for its contents):",
@@ -315,6 +324,7 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
         "",
         f"Whole task (for context): {task}",
         f"This step: {step.get('goal', '')}",
+        *_brief(step),
         "",
         "Results of earlier steps (re-read files instead of trusting this summary):",
         capsule_text.strip() if capsule_text and capsule_text.strip() else "(none)",

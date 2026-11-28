@@ -1,24 +1,25 @@
-# OpenClaw agent mode
+# OpenClaw: PockPock Agent's hands on this PC
 
-OpenClaw mode lets the PockPock Agent desktop app talk to an [OpenClaw](https://docs.openclaw.ai) agent that runs **directly on this Windows PC, with no sandbox**. It is one of the three modes in the composer, next to **Chat** and **PockPock Agent**. The agent can run shell commands, read and change files anywhere your Windows account can, and use OpenClaw's other tools. What it may do without asking is set by a three-option permission picker in the composer.
+[OpenClaw](https://docs.openclaw.ai) is an agent that runs **directly on this PC, with no sandbox**: it can run shell commands, install and build software, drive a real browser, open apps, and use the skills and MCP servers added in PockPock. Setup installs and configures it (Node.js, OpenClaw, onboarding against Ollama, the permission plugin, the skills you chose, and the gateway login item); the **Services** page starts and stops its gateway.
 
-In the composer it is the **OpenClaw** entry of the mode picker. Setup installs and configures it (Node.js, OpenClaw, onboarding against Ollama, the permission plugin, the skills you chose, and the gateway login item); the **Services** page starts and stops its gateway.
+## Role since 0.2.17: PockPock is the brain, OpenClaw the hands
 
-PockPock does not install OpenClaw or its gateway. It connects to an existing local gateway, sends each message, streams the reply, and shows approval requests.
+There is one agent, **PockPock Agent**. It picks a strong model to plan each task in checked steps (**Planning → Automatic**), and for each step that needs a shell, installs, builds, tests, the browser, an app, a skill or an MCP server, it commands OpenClaw (the `openclaw_agent` step tool, see [Plan-and-Sequence](plan-and-sequence.md#openclaw-steps-openclaw_agent-since-0216)):
 
-## When to use it
+| Who | Does what |
+| --- | --- |
+| PockPock (planner model) | Plans the task: steps, the tools for each, a detailed brief (`instructions`: exact commands, URLs, file names, what to report) and a check in code |
+| PockPock (step model) | Does file, document, research and patch steps with its own tools |
+| OpenClaw | Does the steps it is handed, in the task folder, with the step model, offered only the skills and MCP servers that fit the step |
+| PockPock (verifier) | Checks every step's result in code, never on OpenClaw's word; a failed step is tried again with the failure shown |
 
-| Mode | Who does the work | Boundary |
-| --- | --- | --- |
-| Chat | Smart Router picks a local Ollama model | No tools |
-| Agent | PockPock planner, critic, and `agent_core` | PockPock's scoped tools in a task workspace, with plan approval |
-| OpenClaw | OpenClaw on Windows | None except the permission mode you choose |
+OpenClaw's permission for its steps follows PockPock Agent's permission: **Default** → `ask` (every action waits for you), **Auto-review** → `auto`, **Full access** → `full`. Its approval cards, actions and command details appear in the run.
 
-Use OpenClaw when the agent must work on real files and programs on this PC. Use PockPock Agent when it should stay in a task folder and show a plan first. (The sandboxed NemoClaw mode was removed in 0.2.17.)
+OpenClaw is no longer a mode of its own in the app (it was one until 0.2.16); a saved OpenClaw choice opens PockPock Agent, and earlier OpenClaw replies are still shown. The chat endpoint `POST /api/openclaw/chat` below remains for PockPock Code (`pockpock-code --engine openclaw`) and the sections on it describe that path; Full auto, the OpenClaw model menu and OpenClaw's own permission picker were part of the removed mode.
 
 ## Permission modes
 
-The picker appears in the composer when OpenClaw mode is selected. It is stored separately from Agent mode's permission setting and starts at **Ask first**.
+These are the modes the permission plugin enforces. In the app they come from PockPock Agent's permission (above); a PockPock Code turn chooses one directly.
 
 | Mode | What runs without asking | What asks |
 | --- | --- | --- |
