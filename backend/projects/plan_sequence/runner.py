@@ -44,6 +44,7 @@ from typing import Any, Callable
 from projects.agent_tools.registry import registered_tool_specs
 from projects.agent_tools.tool_retriever import estimate_tokens
 
+from . import openclaw_playbook
 from .capsule import build_capsule
 from .contracts import (
     MAX_STEP_RETRIES,
@@ -55,7 +56,7 @@ from .contracts import (
     StepResult,
     validate_sequence_plan,
 )
-from .verifier import verify_done_condition
+from .verifier import missing_local_references, utf16_to_utf8, verify_done_condition
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +214,17 @@ def describe_done_condition(condition: object) -> str:
         return f"the file {path} exists"
     if kind == "file_contains" and isinstance(path, str) and path and isinstance(pattern, str) and pattern:
         return f"the file {path} exists and contains \"{pattern[:80]}\""
+    if kind == "links_resolve":
+        return "every local file these pages link to exists"
     return ""
+
+
+def _brief(step: object) -> list[str]:
+    """The planner's detailed instructions for a step, as prompt lines (none when it wrote none)."""
+    text = step.get("instructions") if isinstance(step, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return []
+    return ["", "How to do it (from the planner):", text.strip()]
 
 
 def build_step_prompt(
@@ -236,6 +247,7 @@ def build_step_prompt(
         "",
         f"Task: {task}",
         f"Step {step_id}: {goal}",
+        *_brief(step),
         "",
         "State capsule (pointers from earlier steps — re-read any file you "
         "need instead of trusting a summary for its contents):",
@@ -263,6 +275,47 @@ def build_step_prompt(
     return "\n".join(lines)
 
 
+_PAGE_SUFFIXES = (".html", ".htm")
+_LINKS_STEP_ID = "fix-missing-links"
+
+
+def _written_pages(call_arguments: list[dict], workspace: Path | None, artifact_dir: Path | None) -> list[Path]:
+    """The HTML pages an attempt wrote (by the path or filename it gave a writing tool)."""
+    pages: list[Path] = []
+    for item in call_arguments:
+        arguments = item.get("arguments") if isinstance(item, dict) else None
+        if not isinstance(arguments, dict):
+            continue
+        name = arguments.get("path") or arguments.get("filename")
+        if not isinstance(name, str) or not name.lower().endswith(_PAGE_SUFFIXES):
+            continue
+        for root in (workspace, artifact_dir):
+            if root is not None and (Path(root) / name).is_file():
+                page = (Path(root) / name).resolve()
+                if page not in pages:
+                    pages.append(page)
+    return pages
+
+
+def _links_step(pages: list[Path], steps: list[dict]) -> dict | None:
+    missing = missing_local_references(pages)
+    if not missing:
+        return None
+    writer = next((tool for step in steps for tool in step.get("tools_allowed", []) if tool in ("propose_project_patch", "save_text_artifact")), "save_text_artifact")
+    listed = "; ".join(f"{Path(page).name} links to {', '.join(refs[:6])}" for page, refs in missing.items())
+    return {
+        "id": _LINKS_STEP_ID,
+        "goal": (f"These pages link to files that do not exist: {listed}. Create each missing CSS or JavaScript file with real "
+                 "content that fits the page. For a missing image, change the page instead: remove the <img>, or replace it with "
+                 "an inline SVG or a CSS-styled placeholder. When you are done, every local link must point to a file that exists.")[:900],
+        "tools_allowed": [writer, "read_project_file"],
+        "budget_tokens": 6000,
+        "budget_seconds": 300,
+        "done_condition": {"type": "links_resolve", "files": [str(page) for page in pages]},
+        "inputs": ["task"],
+    }
+
+
 def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: str = "") -> str:
     """The message an OpenClaw step sends: the whole task for context, but only this step to do, and the
     exact check it must pass (verified in code afterwards, never on OpenClaw's word)."""
@@ -272,6 +325,7 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
         "",
         f"Whole task (for context): {task}",
         f"This step: {step.get('goal', '')}",
+        *_brief(step),
         "",
         "Results of earlier steps (re-read files instead of trusting this summary):",
         capsule_text.strip() if capsule_text and capsule_text.strip() else "(none)",
@@ -280,12 +334,24 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
     if done_when:
         lines.append(f"PockPock checks afterwards that {done_when}. Make sure that is true, with exactly that file name.")
     lines.append("Work in the current folder. Do not do the other steps of the plan.")
-    if sys.platform == "win32":
-        # Windows PowerShell's ">" writes UTF-16; PockPock reads it, but other programs often cannot.
-        lines.append("On Windows, save command output as UTF-8, for example: python script.py | Out-File -Encoding utf8 output.txt")
+    # The playbook (openclaw_playbook.py): how to use OpenClaw's tools without the failures seen in live runs
+    # (commands left running after 10 s, browser called directly instead of through dispatch_action, UTF-16 files).
+    step_text = f"{step.get('goal', '')} {step.get('instructions') or ''}"
+    lines += ["", openclaw_playbook.worker_notes(step_text, windows=sys.platform == "win32")]
     if retry:
         lines += ["", retry.strip()]
     return "\n".join(lines)
+
+
+def openclaw_retry(step: dict, detail: str, step_result: dict) -> str:
+    """The retry message for an OpenClaw step: what the check found, plus the playbook's fix for each known OpenClaw
+    failure in the attempt (its errors, its actions' results and its reply)."""
+    trace = " ".join([detail, *map(str, step_result.get("errors") or []), *(str(call.get("output") or "") for call in step_result.get("tool_calls") or [])])
+    fixes = openclaw_playbook.diagnose(trace)
+    text = retry_instruction(step, detail)
+    if fixes:
+        text += "\n\nWhat went wrong last time and how to fix it:\n" + "\n".join(f"- {fix}" for fix in fixes)
+    return text
 
 
 def _extract_values(tool_calls: list[dict]) -> dict[str, str]:
@@ -628,6 +694,8 @@ class SequenceRunner:
         failure: dict | None = None
         remaining_steps: list[str] = []
 
+        written_pages: list[Path] = []
+        links_step_added = False
         for index, step in enumerate(steps):
             step_id = step["id"]
             await self._emit(self._event("step_started", run_id, step_id=step_id, status="started"))
@@ -690,13 +758,16 @@ class SequenceRunner:
                     if OPENCLAW_STEP_TOOL in step.get("tools_allowed", []):
                         if self._delegate is None:
                             raise RuntimeError("OpenClaw is not available for this run, so this step cannot be carried out")
-                        retry = retry_instruction(step, last_detail) if attempts > 1 else ""
+                        retry = openclaw_retry(step, last_detail, step_result) if attempts > 1 else ""
                         openclaw_prompt = build_openclaw_prompt(task=task, step=step, capsule_text=capsule_text, retry=retry)
+                        step_started = time.time() - 2
                         step_result = await self._within_budget(
                             self._delegate(step=step, prompt=openclaw_prompt, run_id=run_id, attempt=attempts, waiting=self.waiting_for_user),
                             max(step_seconds, OPENCLAW_STEP_SECONDS),
                         )
                         call_arguments = []
+                        # Text files OpenClaw wrote as UTF-16 (PowerShell's ">") are rewritten as UTF-8.
+                        await asyncio.to_thread(utf16_to_utf8, workspace, step_started)
                         if step_result.get("errors") and not any(call.get("tool") != OPENCLAW_STEP_TOOL for call in step_result.get("tool_calls", [])):
                             # OpenClaw did not run at all: say why instead of "no command result recorded".
                             raise RuntimeError("; ".join(str(error) for error in step_result["errors"])[:300])
@@ -763,6 +834,16 @@ class SequenceRunner:
                     list(capsule.entries)
                     + self._capsule_entries_for_step(step, step_result, call_arguments)
                 )
+                for page in _written_pages(call_arguments, workspace, artifact_dir):
+                    if page not in written_pages:
+                        written_pages.append(page)
+                if index == len(steps) - 1 and not links_step_added and written_pages:
+                    links_step = _links_step(written_pages, steps)
+                    if links_step is not None:
+                        # The plan passed, but its pages link to files that do not exist: one more step fixes
+                        # them, checked in code like any step. Appended steps are run by this same loop.
+                        links_step_added = True
+                        steps.append(links_step)
                 continue
 
             # Retries exhausted (or every attempt failed): stop, re-plan the rest.

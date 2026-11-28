@@ -17,6 +17,7 @@ This index points to detailed feature contracts. Every new feature or change to 
 - [Agent tool capabilities](features/agent-tools.md)
 - [Tool retrieval (progressive disclosure)](features/tool-retrieval.md)
 - [Plan-and-Sequence: strong-model planning, small-model steps, code-first verification](features/plan-and-sequence.md)
+- [PockPock Code: the terminal coding agent for local models](features/coding-cli.md)
 - [Agent eval harness (pass@1 / pass^k, prompt optimisation, LoRA trace export)](features/agent-eval-harness.md)
 - [LoRA distillation recipe (executor-only)](features/lora-distillation-recipe.md)
 - [Self-authored skill + reasoning memory](features/agent-skills-memory.md)
@@ -28,10 +29,9 @@ This index points to detailed feature contracts. Every new feature or change to 
 - [Local workflow services](features/local-workflow-services.md)
 - [Isolated browser runtime](features/browser-runtime.md)
 - [Research source and evidence contracts](features/research-provider-contracts.md)
-- [NemoClaw agent mode](features/nemoclaw-agent.md)
-- [OpenClaw agent mode and permission modes](features/openclaw-agent.md)
+- [OpenClaw: PockPock Agent's hands on this PC, and permission modes](features/openclaw-agent.md)
 - [Agent engines, skills, and MCP servers](features/agent-extensions.md)
-- [Local MCP](features/local-mcp.md): the service that runs the MCP servers added in PockPock once and offers them to the agents; moving earlier servers into it, keys, state, logs, and the planned steps for PockPock Agent and NemoClaw.
+- [Local MCP](features/local-mcp.md): the service that runs the MCP servers added in PockPock once and offers them to the agents; moving earlier servers into it, keys, state, logs, and the planned steps for PockPock Agent.
 - [PockPock Agent desktop app](features/desktop-app.md)
 
 ## Desktop app and setup

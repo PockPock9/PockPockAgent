@@ -8,7 +8,8 @@ export const CLAW_PERMISSION: Record<ClawPermission, { title: string; detail: st
   'full-auto': { title: 'Full auto', detail: 'Full access, and it keeps going on its own: it does not stop to ask questions, and may run for up to 4 hours.' },
 }
 export const AGENT_PERMISSION: Record<AgentPermission, { title: string; detail: string }> = {
-  default: { title: 'Default', detail: 'Read-only tools. File changes are not allowed.' },
-  'auto-review': { title: 'Auto-review', detail: 'Changes inside the task folder; risky actions ask first.' },
-  'full-access': { title: 'Full access', detail: 'Reads and edits inside the task folder without asking; no arbitrary shell.' },
+  // PockPock Agent's permission also sets OpenClaw's for the steps it does (step_delegate.py: ask, auto, full).
+  default: { title: 'Default', detail: 'PockPock only reads. OpenClaw asks you before every action it takes.' },
+  'auto-review': { title: 'Auto-review', detail: 'Changes inside the task folder; risky actions ask first. OpenClaw runs read-only commands on its own and asks for the rest.' },
+  'full-access': { title: 'Full access', detail: 'Edits inside the task folder without asking, and OpenClaw runs any command on this PC without asking.' },
 }

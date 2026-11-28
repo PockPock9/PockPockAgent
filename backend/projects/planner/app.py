@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 import sys
 
@@ -20,7 +21,8 @@ from planner.contracts import normalized_plan_steps, normalized_subtask_plan, no
 from planner.routing import choose_candidate
 from projects.agent_tools import registered_tool_contracts
 from projects.model_router import ChatCompletionRequest, ModelProviderError, OllamaChatCompletionAdapter
-from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, SEQUENCE_CONTRACT_VERSION, repair_artifact_tools, repair_empty_folder, repair_folder_writes, repair_plan_mistakes, repair_requested_formats, repair_read_tools, validate_sequence_plan
+from projects.plan_sequence import openclaw_playbook
+from projects.plan_sequence.contracts import OPENCLAW_STEP_TOOL, SEQUENCE_CONTRACT_VERSION, repair_artifact_tools, repair_empty_folder, repair_folder_writes, repair_named_folder, repair_plan_mistakes, repair_requested_formats, repair_read_tools, validate_sequence_plan
 from projects.plan_sequence.routing import choose_executor_model, choose_planner_model
 from projects.model_router.cloud import OpenAICompatibleAdapter, RoutingChatCompletionProvider
 
@@ -153,6 +155,22 @@ async def image_engine_running() -> bool:
         return True
 
 
+BROWSER_RUNTIME_TOOLS = frozenset({"browse_public_page", "browser_action"})
+
+
+async def browser_runtime_running() -> bool:
+    """Whether PockPock's isolated browser service answers. Its tools are offered to the planner only then: a plan
+    gave a web step to browse_public_page while the service was stopped, and the step failed three times although
+    OpenClaw could fetch the page (live run 2026-11-28)."""
+    url = os.environ.get("POCKPOCK_BROWSER_AUTOMATION_URL", "http://127.0.0.1:8774").rstrip("/") + "/health"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+            async with session.get(url) as response:
+                return response.status < 500
+    except (aiohttp.ClientError, TimeoutError, OSError):
+        return False
+
+
 MAX_STEP_DETAILS = 5
 MAX_STEP_DETAIL_CHARS = 160
 
@@ -247,6 +265,8 @@ class SequencePlanRequest(BaseModel):
     # The gateway sets this when the OpenClaw agent can run steps (installed, and the permission allows
     # changing things): the planner may then give a step the openclaw_agent tool.
     openclaw_available: bool = False
+    # What OpenClaw has on this PC (openclaw_bridge.capabilities), when the gateway could ask it.
+    openclaw_capabilities: str | None = Field(default=None, max_length=4000)
 
     @field_validator("task")
     @classmethod
@@ -283,7 +303,26 @@ def build_execution_prompt(task: str, plan: list[str], model_prompt: object) -> 
     )[:4_000]
 
 
-def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path: str | None, permission_mode: str, openclaw: bool = False) -> str:
+# What the planner is told about OpenClaw, the agent PockPock commands for steps its own tools cannot do.
+# PockPock is the brain (it plans, briefs and checks); OpenClaw is the hands (shell, browser, apps, skills, MCP).
+OPENCLAW_PLANNING_GUIDE = (
+    "openclaw_agent hands a whole step to OpenClaw, the agent that works on this computer for PockPock. OpenClaw can run "
+    "any shell command (PowerShell on Windows), install packages and tools, create, build, run and test projects "
+    "(npm, flutter, python, pytest), operate a real browser (open pages, sign in, click, fill forms, download), search "
+    "and read the web, open desktop apps, and use the user's installed skills and MCP servers. Use openclaw_agent as a "
+    "step's only tool, and only for a step the other tools cannot do: running, installing, building or testing, the "
+    "browser or the web, an app, or a skill or MCP server. Writing, reading and editing files never need it. "
+    "OpenClaw is a small local model too, so brief it like a careful assistant: in instructions give the exact commands "
+    "in order (for example: run `flutter create todo_app`, then `cd todo_app`, then `flutter test`), the exact URL and "
+    "what to look for or fill in, the exact file names to create, and what to report back; never leave it to work out "
+    "the approach. Keep each OpenClaw step to one outcome; split a long job (scaffold, then install, then build, then "
+    "test) into several steps so each is checked. Give it a concrete done_condition (a file it must create, a file "
+    "that must contain a value, or a command that must exit 0), because its result is checked like any step. "
+    "A step that runs tests only to see them fail is checked with no_error, never command_exit_0. "
+)
+
+
+def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path: str | None, permission_mode: str, openclaw: bool = False, openclaw_capabilities: str | None = None) -> str:
     """Ask the planner model for a validated sequence plan (Plan-and-Sequence P3)."""
     tools = ", ".join(tool_names)
     return (
@@ -291,7 +330,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
         "Return JSON only, with this shape: "
         '{"contract_version": 1, "task": "<the request>", "steps": [{"id": "find-invoices", "goal": "<one sentence>", '
         '"tools_allowed": ["<tool>"], "budget_tokens": 4000, "budget_seconds": 300, '
-        '"done_condition": {"type": "file_exists", "path": "summary.md"}, "inputs": ["task"]}]}. '
+        '"done_condition": {"type": "file_exists", "path": "summary.md"}, "inputs": ["task"], '
+        '"instructions": "<how to do it: exact commands, URLs, file names, what to report>"}]}. '
         "Rules: 2-15 sequential steps, in execution order: as few as the task needs (5-15 for a larger task). Each step id is lowercase letters, digits, dashes or underscores "
         "(max 32 characters) and unique. Each goal is one sentence (max 280 characters) stating only what that step achieves. "
         "Each tools_allowed lists 1-3 tools, drawn only from this list: "
@@ -305,12 +345,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
             if workspace_path else ""
         )
         + (
-            "openclaw_agent hands a whole step to the OpenClaw agent, which can run any shell command, install packages, "
-            "use a real browser (sign in, click, fill forms), open apps and use the user's accounts. Use it as a step's only tool, "
-            "and only for a step the other tools cannot do: running or building a project (npm install, flutter create, pytest), "
-            "installing tools, or acting in a browser or app. Writing, reading and editing files never need it. Give it a concrete "
-            "done_condition (a file it must create, or a command that must exit 0), because its result is checked like any step. "
-            "A step that runs tests only to see them fail is checked with no_error, never command_exit_0. "
+            OPENCLAW_PLANNING_GUIDE + openclaw_playbook.planner_notes(task)
+            + (f"{openclaw_capabilities.strip()} Plan OpenClaw steps only with these. " if openclaw_capabilities else "")
             if openclaw else ""
         )
         + "A file_contains pattern is text the finished file really contains (a function name, a heading, a value), "
@@ -326,6 +362,8 @@ def build_sequence_plan_prompt(task: str, tool_names: list[str], workspace_path:
         "A plan with an uncheckable done-condition is invalid and rejected. "
         'Each inputs lists earlier step ids, or "task" for the original request; never a later step and never an unknown id. '
         "Keep each step small enough for a small model: one clear goal, at most 3 tools, a short output. "
+        "Write instructions for every step: the concrete how (exact file names and their sections, the commands to run, "
+        "URLs to open, the values to use), in at most 1,200 characters, so the model doing the step does not have to guess. "
         f"Workspace: {workspace_path or 'a new temporary task workspace'}. "
         f"Permission: {permission_mode}. User request: {task}"
     )
@@ -506,6 +544,37 @@ async def plan(payload: PlanRequest):
         raise HTTPException(status_code=502, detail=f"Planner service could not produce a usable plan: {err}") from err
 
 
+# Models that could not be loaded recently, so Automatic planning skips them at once instead of waiting for the
+# same crash again (2026-11-28: qwen3.6:35b-a3b crashed in Ollama's CUDA runner on every load on the owner's PC).
+UNLOADABLE_SECONDS = 30 * 60
+_UNLOADABLE: dict[str, float] = {}
+_LOAD_FAILURE = re.compile(r"model failed \(HTTP 5\d\d\)|llama-server|process has terminated|unable to load|failed to load|model runner|out of memory|CUDA error", re.I)
+
+
+def model_failed_to_load(error: HTTPException) -> bool:
+    """Whether a planner call failed because the model could not run (not a timeout, not bad JSON)."""
+    return not _is_timeout_failure(error) and bool(_LOAD_FAILURE.search(str(error.detail)))
+
+
+def unloadable_models() -> set[str]:
+    now = time.monotonic()
+    for name in [name for name, until in _UNLOADABLE.items() if until <= now]:
+        _UNLOADABLE.pop(name, None)
+    return set(_UNLOADABLE)
+
+
+def mark_unloadable(model: str) -> None:
+    _UNLOADABLE[model] = time.monotonic() + UNLOADABLE_SECONDS
+
+
+def requested_planner(payload: SequencePlanRequest) -> str | None:
+    """The planner the request names. "auto" (PockPock Agent's default) names none, so routing picks the strongest
+    installed model; without a planner_model the model doing the steps plans too (the one-model behaviour)."""
+    if payload.planner_model == "auto":
+        return None
+    return payload.planner_model or payload.preferred_model
+
+
 @app.post("/plan-sequence", dependencies=[Depends(require_internal_token)])
 async def plan_sequence(payload: SequencePlanRequest):
     """Plan one task as a validated sequence plan (Plan-and-Sequence P3).
@@ -519,10 +588,14 @@ async def plan_sequence(payload: SequencePlanRequest):
     task = payload.task.strip()
     installed = set(dict.fromkeys(payload.capable_models))
     profiles = payload.model_profiles or None
+    automatic = requested_planner(payload) is None and payload.planner_model == "auto"
+    if automatic:
+        # Automatic planning never picks a model that just failed to load; a named planner is always tried.
+        installed = installed - unloadable_models() or installed
     try:
         planner_model, planner_reason = choose_planner_model(
             installed,
-            preferred=payload.planner_model or payload.preferred_model,
+            preferred=requested_planner(payload),
             fallback=payload.default_model,
             profiles=profiles,
         )
@@ -540,17 +613,41 @@ async def plan_sequence(payload: SequencePlanRequest):
     # The image tool is offered only when a local image engine runs: a 27B plan's hero-image step failed
     # three times with "No local image-generation engine is running" (live run 2026-11-27).
     image_available = await image_engine_running()
+    browser_available = await browser_runtime_running()
     folder_has_files = open_folder_has_files(payload.workspace_path)
-    tool_names = sorted(name for name in registered_tool_contracts() if image_available or name != "generate_local_image")
-    openclaw = payload.openclaw_available and payload.permission_mode != "default"
+    tool_names = sorted(
+        name for name in registered_tool_contracts()
+        if (image_available or name != "generate_local_image") and (browser_available or name not in BROWSER_RUNTIME_TOOLS)
+        # Plan in steps never has attached files (those tasks use the one-model plan), so the attachment reader is
+        # never offered: a plan used it to read a file in the folder and failed (live run 2026-11-28).
+        and name != "read_selected_file"
+    )
+    # In Default permission OpenClaw asks the user before each action (its "ask" mode), so it is offered in every mode.
+    openclaw = payload.openclaw_available
     if openclaw:
         tool_names.append(OPENCLAW_STEP_TOOL)
-    prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw)
+    prompt = build_sequence_plan_prompt(task, tool_names, payload.workspace_path, payload.permission_mode, openclaw=openclaw, openclaw_capabilities=payload.openclaw_capabilities)
     timeout = planning_timeout(payload.model_profiles, planner_model)
     try:
-        raw = await _request_sequence_plan_json(
-            planner_model, [{"role": "user", "content": prompt}], timeout
-        )
+        try:
+            raw = await _request_sequence_plan_json(
+                planner_model, [{"role": "user", "content": prompt}], timeout
+            )
+        except HTTPException as err:
+            # Automatic planning: when the chosen model cannot be loaded, remember that and plan with the next one.
+            if not automatic or not model_failed_to_load(err):
+                raise
+            mark_unloadable(planner_model)
+            remaining = installed - {planner_model}
+            if not remaining:
+                raise
+            failed_model = planner_model
+            planner_model, planner_reason = choose_planner_model(remaining, preferred=None, fallback=payload.default_model, profiles=profiles)
+            planner_reason = f"{failed_model} could not be loaded ({str(err.detail)[:120]}); {planner_reason}"
+            timeout = planning_timeout(payload.model_profiles, planner_model)
+            raw = await _request_sequence_plan_json(
+                planner_model, [{"role": "user", "content": prompt}], timeout
+            )
     except ValueError as err:
         # The model returned malformed JSON or a non-object; there is no
         # previous JSON to show it, so no fix-up attempt is possible.
@@ -559,7 +656,7 @@ async def plan_sequence(payload: SequencePlanRequest):
             detail=f"Planner returned unusable JSON for the sequence plan: {err}",
         ) from err
     try:
-        validated = validate_sequence_plan(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), allowed_tools=set(tool_names))
+        validated = validate_sequence_plan(repair_named_folder(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), task=task), allowed_tools=set(tool_names))
     except ValueError as err:
         fixup_prompt = build_sequence_plan_fixup_prompt(str(err), raw, tool_names)
         try:
@@ -572,7 +669,7 @@ async def plan_sequence(payload: SequencePlanRequest):
                 detail=f"Planner returned unusable JSON for the sequence plan: {retry_err}",
             ) from retry_err
         try:
-            validated = validate_sequence_plan(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw_retry, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), allowed_tools=set(tool_names))
+            validated = validate_sequence_plan(repair_named_folder(repair_read_tools(repair_folder_writes(repair_artifact_tools(repair_requested_formats(repair_empty_folder(repair_plan_mistakes(raw_retry, task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode, image_available=image_available), folder_has_files=folder_has_files), task=task)), task=task, folder_open=bool(payload.workspace_path), permission_mode=payload.permission_mode)), task=task), allowed_tools=set(tool_names))
         except ValueError as retry_err:
             raise HTTPException(
                 status_code=502,

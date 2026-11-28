@@ -1,17 +1,16 @@
 # Agent engines, skills, and MCP servers
 
-The PockPock Agent composer has four modes: **Chat**, and three agent engines (**PockPock Agent**, **OpenClaw**, **NemoClaw**). Skills and MCP servers can be added to the OpenClaw engine by pasting a link; PockPock shows what the link would install and waits for approval before anything is installed or run.
+The composer has two modes: **Chat** and **PockPock Agent**. PockPock Agent plans each task and hands the steps that need commands, the browser, apps, skills or MCP servers to **OpenClaw**, which runs on this PC (until 0.2.16 OpenClaw was a mode of its own). Skills and MCP servers can be added by pasting a link; PockPock shows what the link would install and waits for approval before anything is installed or run.
 
 ## Agent engines
 
-| Engine | Where it runs | What it can touch | Details |
+| Worker | Where it runs | What it can touch | Details |
 |---|---|---|---|
-| **PockPock** | The PockPock gateway on this PC | A task workspace and the built-in agent tools | [Agent runs](agent-runs.md) |
-| **OpenClaw** | An OpenClaw gateway on this PC, no sandbox | Anything your Windows account can, limited by the permission mode | [OpenClaw agent mode](openclaw-agent.md) |
-| **NemoClaw** | OpenClaw inside a sandbox in WSL | Only the sandbox | [NemoClaw agent mode](nemoclaw-agent.md) |
+| **PockPock** (plans, checks, and does file, document, research steps) | The PockPock gateway on this PC | A task workspace and the built-in agent tools | [Agent runs](agent-runs.md), [Plan-and-Sequence](plan-and-sequence.md) |
+| **OpenClaw** (does the steps PockPock hands it) | An OpenClaw gateway on this PC, no sandbox | Anything your Windows account can, limited by PockPock Agent's permission | [OpenClaw](openclaw-agent.md) |
 
-1. Open the mode picker in the composer and choose **Chat**, **PockPock Agent**, **OpenClaw** or **NemoClaw**. An engine that is not installed is disabled and its line gives the reason.
-2. The controls next to it change with the engine: permission (with the task-folder choice) and model pickers for PockPock Agent; the Ask first / Auto-approve safe / Full access picker and model picker for OpenClaw; none for NemoClaw. The chip above the composer shows the engine with a status dot.
+1. Choose **Chat** or **PockPock Agent** with the engine switch in the task header.
+2. PockPock Agent's permission picker (with the task-folder choice) also sets OpenClaw's permission for the steps it does; its model menu chooses the step model and how the task is planned. The chip above the composer shows the engine with a status dot.
 
 The choice is saved in the app's settings file (`engine`, `agentPermission`, `clawPermission`, `chatModel`, `clawModel`). Each engine keeps its own memory of a chat: turns sent with one engine are not copied to another.
 
@@ -20,7 +19,7 @@ The choice is saved in the app's settings file (`engine`, `agentPermission`, `cl
 - A **skill** is a folder with a `SKILL.md` file: instructions the agent follows for a kind of task, sometimes with scripts it can run.
 - An **MCP server** gives the agent extra tools. It is either a program started on this PC (for example with `npx`) or a remote address.
 
-Skills are installed into **OpenClaw**. MCP servers added in PockPock run in **[Local MCP](local-mcp.md)**, a PockPock service that starts each server once and offers it to the agents; OpenClaw reaches them through it. Both are used only by the OpenClaw engine so far: the PockPock engine and the NemoClaw sandbox do not see them yet (Local MCP steps 2 and 4).
+Skills are installed into **OpenClaw**. MCP servers added in PockPock run in **[Local MCP](local-mcp.md)**, a PockPock service that starts each server once and offers it to the agents; OpenClaw reaches them through it. Both are used in the steps PockPock Agent hands to OpenClaw; PockPock's own step tools do not see them yet (Local MCP step 2).
 
 ### User flow
 
@@ -41,7 +40,7 @@ Tools from a connected server go through the OpenClaw permission mode like any o
 
 ### The Skills and MCP servers pages
 
-Skills and MCP servers each have their own page in **Workshop → Capabilities**. Both act on the OpenClaw engine.
+Skills and MCP servers each have their own page in **Workshop → Capabilities**. Both are used by OpenClaw, in the steps PockPock Agent hands it.
 
 **Skills** shows:
 
@@ -179,7 +178,7 @@ Status codes: `400` invalid link or input, `404` not found on GitHub or not inst
 
 ## Limits
 
-- Skills and MCP servers apply to the OpenClaw engine only (the PockPock engine and NemoClaw are Local MCP steps 2 and 4).
+- Skills and MCP servers are used in OpenClaw's steps only; PockPock's own step tools do not call them yet (Local MCP step 2).
 - Skill requirements (programs a skill expects, such as Python packages) are not installed.
 - OAuth sign-in for remote MCP servers, and private GitHub repositories, are not supported.
 - Servers using the older SSE transport are saved without a test connection.
