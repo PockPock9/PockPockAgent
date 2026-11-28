@@ -255,6 +255,13 @@ skill or MCP server. Since 0.2.17 this is the only way the app uses OpenClaw (it
   applies.
 - **When OpenClaw cannot run** (not installed, or busy with another turn), the step fails
   with that reason and the run asks for a replan.
+- **A new project folder is followed (0.2.18).** When a step's checked file is missing but exactly one file of that name
+  was written during the run in a subfolder (an OpenClaw step told to "initialize a project directory" wrote
+  `animexin_crawler/requirements.txt` while the check wanted `requirements.txt`, and failed three times in the
+  owner's run), that subfolder becomes the project folder: the step passes, later steps' file checks move into it,
+  and later OpenClaw steps are told to work there (`runner._adopt_project_folder`, `verifier.find_elsewhere`; the
+  app shows a `project_folder` line). With several candidates the retry names where the file was written. The
+  planner is told to put checks inside a folder a step creates, and the playbook lists the browser's valid actions.
 - **Live run of the one agent (2026-11-28, Planning Automatic, steps on qwen3.5:9b).** Five tasks: a Node
   project with `npm test`, a Vite React site built with `npm run build`, web research, reading a page in the
   browser, and a Python virtual environment running a script. All five passed after these fixes, each found in

@@ -75,6 +75,9 @@ def ui_events(event: dict[str, Any], steps: list[dict[str, Any]]) -> list[dict[s
             return [{"type": "error", "status": "partial", "step": total,
                      "message": f"All {total} steps passed, but some pages still link to files that do not exist ({detail}). Retry to fix them."[:500]}]
         return []
+    if name == "project_folder":
+        # A step put its files in a new project folder; the remaining checks follow it (runner._adopt_project_folder).
+        return [{"type": "status", "message": str(event.get("message") or "")[:240]}]
     if name == "step_started" and number:
         return [
             {"type": "plan_step", "step": number, "total": total, "label": goal},

@@ -127,6 +127,31 @@ TEXT_SUFFIXES = (".txt", ".md", ".csv", ".json", ".html", ".htm", ".log", ".xml"
 SKIP_DIRS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", ".openclaw", "dist", "build"})
 
 
+def find_elsewhere(folder: Path | None, expected: str, since: float, limit: int = 4000) -> list[str]:
+    """Files named like ``expected`` (a relative path) that were written under ``folder`` since ``since`` but not at
+    ``expected`` itself, as relative POSIX paths ending with ``expected``. An OpenClaw step told to "initialize a
+    Python project directory" created animexin_crawler/requirements.txt while the check looked for requirements.txt
+    in the task folder, and failed three times (owner's run, 2026-11-28)."""
+    if folder is None or not folder.is_dir() or not expected:
+        return []
+    want = expected.replace("\\", "/").lstrip("./")
+    found: list[str] = []
+    seen = 0
+    for path in folder.rglob(Path(want).name):
+        seen += 1
+        if seen > limit:
+            break
+        try:
+            relative = path.relative_to(folder).as_posix()
+            if relative == want or any(part in SKIP_DIRS for part in path.relative_to(folder).parts[:-1]):
+                continue
+            if relative.endswith("/" + want) and relative.count("/") - want.count("/") <= 2 and path.is_file() and path.stat().st_mtime >= since:
+                found.append(relative)
+        except OSError:
+            continue
+    return sorted(found)
+
+
 def utf16_to_utf8(folder: Path | None, since: float, limit: int = 2000) -> list[str]:
     """Rewrite as UTF-8 the text files under ``folder`` changed since ``since`` (a time.time()) that are UTF-16 with a
     byte-order mark. An OpenClaw step saved status.txt with PowerShell's ">" (UTF-16) although its message said to

@@ -108,7 +108,9 @@ ENTRIES: tuple[Entry, ...] = (
         "what to click or fill in, and what to read or save; one page task per step. Sign-in: the user may have to "
         "complete it in the browser window, so say so in the instructions. Check with a file the step saves "
         "(for example the extracted text) rather than with no_error.",
-        "The browser is called through dispatch_action with id \"browser\". Order: {\"action\": \"open\", \"url\": "
+        "The browser is called through dispatch_action with id \"browser\". Its action is one of: status, start, "
+        "tabs, open, focus, close, snapshot, screenshot, navigate, act, text, requests, errors, emulate (no other "
+        "words: there is no \"extract\" or \"read\"). Order: {\"action\": \"open\", \"url\": "
         "...} (returns a targetId), then {\"action\": \"snapshot\", \"targetId\": ..., \"query\": \"<words on the "
         "control>\"} to get element refs, then {\"action\": \"act\", \"targetId\": ..., \"kind\": \"click\" or "
         "\"type\", \"ref\": ..., \"text\": ...}. Refs go stale after the page changes: take a new snapshot before "

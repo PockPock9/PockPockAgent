@@ -56,7 +56,7 @@ from .contracts import (
     StepResult,
     validate_sequence_plan,
 )
-from .verifier import missing_local_references, utf16_to_utf8, verify_done_condition
+from .verifier import find_elsewhere, missing_local_references, utf16_to_utf8, verify_done_condition
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +341,12 @@ def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: st
     if retry:
         lines += ["", retry.strip()]
     return "\n".join(lines)
+
+
+def _condition_path(step: dict) -> str:
+    condition = step.get("done_condition") if isinstance(step, dict) else None
+    path = condition.get("path") if isinstance(condition, dict) else None
+    return path.strip() if isinstance(path, str) and condition.get("type") in ("file_exists", "file_contains") else ""
 
 
 def openclaw_retry(step: dict, detail: str, step_result: dict) -> str:
@@ -665,6 +671,30 @@ class SequenceRunner:
         return entries
 
     # -- run --------------------------------------------------------------
+    @staticmethod
+    def _adopt_project_folder(steps: list[dict], index: int, workspace: Path | None, since: float) -> tuple[str, str] | None:
+        """When a step's checked file is missing but exactly one file of that name was written in a new subfolder
+        during this run, that subfolder is the project's folder: this step's check and the later steps' file checks
+        move into it, and later OpenClaw steps are told to work there. Returns (folder, found path) or None."""
+        expected = _condition_path(steps[index])
+        if not expected or workspace is None:
+            return None
+        found = find_elsewhere(workspace, expected, since)
+        if len(found) != 1:
+            return None
+        folder = found[0][: -len(expected)].rstrip("/")
+        if not folder:
+            return None
+        for later in steps[index:]:
+            path = _condition_path(later)
+            if path and not path.replace("\\", "/").startswith(folder + "/") and not (workspace / path).exists():
+                later["done_condition"] = {**later["done_condition"], "path": f"{folder}/{path.replace(chr(92), '/').lstrip('./')}"}
+            if OPENCLAW_STEP_TOOL in (later.get("tools_allowed") or []) and later is not steps[index]:
+                note = f"The project is in the {folder} folder: work inside it (pass workdir \"{folder}\" to exec)."
+                if note not in str(later.get("instructions") or ""):
+                    later["instructions"] = f"{note} {later.get('instructions') or ''}".strip()
+        return folder, found[0]
+
     async def run(
         self,
         plan: dict,
@@ -696,6 +726,7 @@ class SequenceRunner:
 
         written_pages: list[Path] = []
         links_step_added = False
+        run_started = time.time() - 5
         for index, step in enumerate(steps):
             step_id = step["id"]
             await self._emit(self._event("step_started", run_id, step_id=step_id, status="started"))
@@ -802,6 +833,21 @@ class SequenceRunner:
                     # if nothing errored: it passed with only a read while the bug stayed (live run 2026-11-27).
                     if verification["passed"] and step_must_write(step) and not wrote_something(step_result):
                         verification = {"passed": False, "evidence": "", "detail": "the step changed no file"}
+                    if not verification["passed"]:
+                        moved = await asyncio.to_thread(self._adopt_project_folder, steps, index, workspace, run_started)
+                        if moved:
+                            folder, found = moved
+                            await self._emit(self._event(
+                                "project_folder", run_id, step_id=step_id, status="adopted", folder=folder,
+                                message=f"Found {found} in the new project folder {folder}; the remaining steps work in {folder}.",
+                            ))
+                            verification = verify_done_condition(
+                                step["done_condition"], workspace=workspace, step_result=step_result, artifact_dir=artifact_dir
+                            )
+                        else:
+                            elsewhere = await asyncio.to_thread(find_elsewhere, workspace, _condition_path(step), run_started)
+                            if elsewhere:
+                                verification = {**verification, "detail": f"{verification['detail']} (a file with that name was written at {', '.join(elsewhere[:3])}; the check needs it at {_condition_path(step)})"}
                     last_detail = verification["detail"]
                     last_evidence = verification["evidence"]
                 await self._emit(self._event(
