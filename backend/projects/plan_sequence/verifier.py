@@ -87,6 +87,42 @@ def read_text_any(path: Path) -> str:
     return data.decode("utf-8-sig", errors="replace")
 
 
+_LOCAL_REF = re.compile(r"""(?:src|href)\s*=\s*["']([^"'#?]+)""", re.I)
+_EXTERNAL_REF = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|\{\{|\$)", re.I)
+
+
+def missing_local_references(html_files: list[Path]) -> dict[str, list[str]]:
+    """Local files that pages link to (src= / href=) and that do not exist, per page.
+
+    Two scenario websites passed every step while index.html linked to styles.css, script.js and
+    placeholder.jpg that were never written (2026-11-28)."""
+    missing: dict[str, list[str]] = {}
+    for page in html_files:
+        try:
+            text = read_text_any(page)
+        except OSError:
+            continue
+        refs = []
+        for ref in _LOCAL_REF.findall(text):
+            ref = ref.strip()
+            if not ref or _EXTERNAL_REF.match(ref):
+                continue
+            if not (page.parent / ref).exists() and ref not in refs:
+                refs.append(ref)
+        if refs:
+            missing[str(page)] = refs
+    return missing
+
+
+def _links_resolve(condition: dict) -> dict:
+    pages = [Path(item) for item in condition.get("files") or []]
+    missing = missing_local_references([page for page in pages if page.exists()])
+    if not missing:
+        return {"passed": True, "evidence": "every local link resolves", "detail": "every local link resolves"}
+    listed = "; ".join(f"{Path(page).name} links to {', '.join(refs[:6])}" for page, refs in missing.items())
+    return _fail(f"missing linked files: {listed}"[:300])
+
+
 def verify_done_condition(
     condition: Any,
     *,
@@ -104,6 +140,9 @@ def verify_done_condition(
     raises for bad input.
     """
     try:
+        if isinstance(condition, dict) and condition.get("type") == "links_resolve":
+            # Internal check of the runner's own "fix the links" step; never written by a planner.
+            return _links_resolve(condition)
         roots = [root for root in (workspace, artifact_dir) if root is not None]
         if not roots:
             return _verify(condition, workspace=None, step_result=step_result)

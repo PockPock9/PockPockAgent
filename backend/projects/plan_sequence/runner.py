@@ -55,7 +55,7 @@ from .contracts import (
     StepResult,
     validate_sequence_plan,
 )
-from .verifier import verify_done_condition
+from .verifier import missing_local_references, verify_done_condition
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,8 @@ def describe_done_condition(condition: object) -> str:
         return f"the file {path} exists"
     if kind == "file_contains" and isinstance(path, str) and path and isinstance(pattern, str) and pattern:
         return f"the file {path} exists and contains \"{pattern[:80]}\""
+    if kind == "links_resolve":
+        return "every local file these pages link to exists"
     return ""
 
 
@@ -261,6 +263,47 @@ def build_step_prompt(
         lines.append(f"This step is done when {done_when}. Use exactly that file name.")
     lines.append("Call the tools needed for this step, then stop. Do not do work for other steps.")
     return "\n".join(lines)
+
+
+_PAGE_SUFFIXES = (".html", ".htm")
+_LINKS_STEP_ID = "fix-missing-links"
+
+
+def _written_pages(call_arguments: list[dict], workspace: Path | None, artifact_dir: Path | None) -> list[Path]:
+    """The HTML pages an attempt wrote (by the path or filename it gave a writing tool)."""
+    pages: list[Path] = []
+    for item in call_arguments:
+        arguments = item.get("arguments") if isinstance(item, dict) else None
+        if not isinstance(arguments, dict):
+            continue
+        name = arguments.get("path") or arguments.get("filename")
+        if not isinstance(name, str) or not name.lower().endswith(_PAGE_SUFFIXES):
+            continue
+        for root in (workspace, artifact_dir):
+            if root is not None and (Path(root) / name).is_file():
+                page = (Path(root) / name).resolve()
+                if page not in pages:
+                    pages.append(page)
+    return pages
+
+
+def _links_step(pages: list[Path], steps: list[dict]) -> dict | None:
+    missing = missing_local_references(pages)
+    if not missing:
+        return None
+    writer = next((tool for step in steps for tool in step.get("tools_allowed", []) if tool in ("propose_project_patch", "save_text_artifact")), "save_text_artifact")
+    listed = "; ".join(f"{Path(page).name} links to {', '.join(refs[:6])}" for page, refs in missing.items())
+    return {
+        "id": _LINKS_STEP_ID,
+        "goal": (f"These pages link to files that do not exist: {listed}. Create each missing CSS or JavaScript file with real "
+                 "content that fits the page. For a missing image, change the page instead: remove the <img>, or replace it with "
+                 "an inline SVG or a CSS-styled placeholder. When you are done, every local link must point to a file that exists.")[:900],
+        "tools_allowed": [writer, "read_project_file"],
+        "budget_tokens": 6000,
+        "budget_seconds": 300,
+        "done_condition": {"type": "links_resolve", "files": [str(page) for page in pages]},
+        "inputs": ["task"],
+    }
 
 
 def build_openclaw_prompt(*, task: str, step: dict, capsule_text: str, retry: str = "") -> str:
@@ -628,6 +671,8 @@ class SequenceRunner:
         failure: dict | None = None
         remaining_steps: list[str] = []
 
+        written_pages: list[Path] = []
+        links_step_added = False
         for index, step in enumerate(steps):
             step_id = step["id"]
             await self._emit(self._event("step_started", run_id, step_id=step_id, status="started"))
@@ -763,6 +808,16 @@ class SequenceRunner:
                     list(capsule.entries)
                     + self._capsule_entries_for_step(step, step_result, call_arguments)
                 )
+                for page in _written_pages(call_arguments, workspace, artifact_dir):
+                    if page not in written_pages:
+                        written_pages.append(page)
+                if index == len(steps) - 1 and not links_step_added and written_pages:
+                    links_step = _links_step(written_pages, steps)
+                    if links_step is not None:
+                        # The plan passed, but its pages link to files that do not exist: one more step fixes
+                        # them, checked in code like any step. Appended steps are run by this same loop.
+                        links_step_added = True
+                        steps.append(links_step)
                 continue
 
             # Retries exhausted (or every attempt failed): stop, re-plan the rest.

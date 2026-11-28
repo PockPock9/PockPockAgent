@@ -50,6 +50,16 @@ TASK_INPUT_KEY = "task"
 #: hands the step to its ``delegate``. The planner offers it only when OpenClaw is available.
 OPENCLAW_STEP_TOOL = "openclaw_agent"
 _CONDITION_FIELDS = {"type", "path", "pattern", "field", "expected"}
+
+
+def _output_fields(tools: list) -> set[str]:
+    """The top-level result fields the given tools return (from their registered output schemas)."""
+    from projects.agent_tools.contracts import _OUTPUT_SCHEMAS
+
+    fields: set[str] = set()
+    for tool in tools:
+        fields |= set((_OUTPUT_SCHEMAS.get(tool) or {}).get("properties", {}))
+    return fields
 _EXPECTS_FAILURE = re.compile(r"\b(?:fail(?:s|ing|ure|ures)?|reproduce|see the (?:error|bug)|confirm the (?:bug|error))\b(?!.*\b(?:now pass|pass(?:es)? now|all (?:tests )?pass|verify (?:that )?(?:all )?(?:tests )?pass))", re.I)
 
 
@@ -490,6 +500,12 @@ def validate_sequence_plan(raw: object, *, allowed_tools: set[str] | None = None
                 # "Run the tests to capture the current failure" checked by "exits 0" could pass only by fixing
                 # the bug early (live run 2026-11-28): a step that expects a failure is checked by "no error".
                 if step["done_condition"].get("type") == "command_exit_0" and _EXPECTS_FAILURE.search(str(step.get("goal", ""))):
+                    step["done_condition"] = {"type": "no_error"}
+                # A "value equals" check can pass only on a field one of the step's tools returns: a "draft the
+                # content" step listing files was checked for content_draft and failed three times (2026-11-28).
+                field = step["done_condition"].get("field")
+                if step["done_condition"].get("type") == "value_equals" and isinstance(field, str) and isinstance(step.get("tools_allowed"), list) \
+                        and field not in _output_fields(step["tools_allowed"]):
                     step["done_condition"] = {"type": "no_error"}
     try:
         plan = SequencePlan.model_validate(raw)
