@@ -1,7 +1,7 @@
 {
   "name": "pockpock-desktop",
   "productName": "PockPock Agent",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "private": true,
   "description": "Desktop agent app for PockPock AI",
   "main": "electron/main.cjs",
