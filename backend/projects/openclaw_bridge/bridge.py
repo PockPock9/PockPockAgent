@@ -345,8 +345,30 @@ class OpenClawBridge:
             if not force and self._status_cache and now - self._status_cache[0] < STATUS_TTL_SECONDS:
                 return self._status_cache[1]
             result = {**base, "available": True, **self._probe()}
+            # A damaged install answers the status probe but fails every turn ("Cannot find module ..."), so the
+            # file check decides readiness too (install_check.py).
+            install = self.install_check()
+            result["install"] = {key: install.get(key) for key in ("state", "files", "missing", "long_path_missing") if key in install}
+            if install.get("state") == "damaged":
+                result = {**result, "ready": False, "detail": install.get("detail") or "OpenClaw's installation is damaged."}
+            elif install.get("long_path_missing") and result.get("ready"):
+                result["detail"] = f"{result.get('detail') or 'Ready'}. {install.get('detail')}"
             self._status_cache = (now, result)
             return result
+
+    def install_check(self) -> dict[str, Any]:
+        """Whether the installed OpenClaw package has all its files; never raises."""
+        try:
+            from .install_check import check_install
+
+            return check_install()
+        except Exception:  # noqa: BLE001 - a check that cannot run says nothing about the install
+            return {"state": "unknown"}
+
+    def install_damaged(self) -> str:
+        """The repair message when the install is damaged, else ""."""
+        install = self.install_check()
+        return str(install.get("detail") or "") if install.get("state") == "damaged" else ""
 
     def _probe(self) -> dict[str, Any]:
         offline = {"ready": False, "plugin": False, "model": "", "models": []}

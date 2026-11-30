@@ -123,7 +123,13 @@ def make_openclaw_delegate(
                 elif kind in ("replace", "final"):
                     reply = str(event.get("text") or reply)
                 elif kind == "error":
-                    errors.append(f"OpenClaw: {str(event.get('message') or 'the turn failed')[:300]}")
+                    message = str(event.get("message") or "the turn failed")
+                    if "Cannot find module" in message or "WorkerTaskError" in message:
+                        # A damaged OpenClaw install: retrying the step cannot help, so say how to repair it.
+                        damaged = await asyncio.to_thread(bridge.install_damaged)
+                        if damaged:
+                            message = damaged
+                    errors.append(f"OpenClaw: {message[:300]}")
         except asyncio.CancelledError:
             await asyncio.to_thread(turn.abort)
             raise
