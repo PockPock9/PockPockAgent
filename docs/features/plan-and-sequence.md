@@ -253,7 +253,7 @@ skill or MCP server. Since 0.2.17 this is the only way the app uses OpenClaw (it
   error only when the turn itself failed. The done-condition is then verified as for any step, with up to
   two retries. An OpenClaw step may take up to 900 seconds per attempt; the run's 15-minute limit still
   applies.
-- **When OpenClaw cannot run** (not installed, or busy with another turn), the step fails
+- **When OpenClaw cannot run** (not installed, its installation damaged — then it is not offered to the planner at all, see `openclaw_bridge/install_check.py` — or busy with another turn), the step fails
   with that reason and the run asks for a replan.
 - **A new project folder is followed (0.2.18).** When a step's checked file is missing but exactly one file of that name
   was written during the run in a subfolder (an OpenClaw step told to "initialize a project directory" wrote
