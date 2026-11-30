@@ -328,6 +328,8 @@ Every tool call in the step list shows the tool and its command or main target (
 
 | Symptom | Cause and fix |
 | --- | --- |
+| OpenClaw not ready: "OpenClaw's installation is damaged: N of its M files are missing"; a step fails with "Cannot find module …" | Files of the installed OpenClaw package are missing (an update or cleanup removed them; 819 of 19,010 on the owner's PC, 2026-11-29). Since 0.2.18 `install_check.py` compares the package with its own list (`dist/postinstall-inventory.json`); a damaged install is not ready, its steps are not planned, and a step that hits it says how to repair. Fix: stop the gateway, then `npm install -g openclaw --force` (or Setup → Install or repair components) |
+| "N OpenClaw files could not be installed because their paths are longer than Windows allows" | Windows long paths are off (`LongPathsEnabled` = 0) and npm's global folder is deep (WinGet's Node). Core features work; turn on long paths as administrator, then reinstall OpenClaw |
 | OpenClaw button disabled | Node.js not found, or `POCKPOCK_OPENCLAW_ENABLED=0` |
 | OpenClaw works in the wrong folder | Before 0.2.10 OpenClaw ignored the chosen folder and always worked in `~/.openclaw/workspace`. Now check that the permission picker's **Task folder** says **Work in *folder*** and the Inspector's **Workspace** row names your folder. "The selected folder no longer exists": choose it again |
 | `OpenClaw offline` | The gateway is not running. Run `openclaw gateway start`, then recheck |

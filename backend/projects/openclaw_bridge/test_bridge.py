@@ -358,6 +358,14 @@ class TurnTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def setUp(self):
+        # The status reads the installed OpenClaw package's file list; these tests must not depend on this PC's.
+        from unittest import mock
+
+        patcher = mock.patch.object(OpenClawBridge, "install_check", return_value={"state": "ok", "files": 1, "missing": 0, "long_path_missing": 0})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_disabled_and_missing_node(self):
         with tempfile.TemporaryDirectory() as directory:
             harness = BridgeHarness(directory, enabled=False)

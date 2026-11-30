@@ -1562,7 +1562,8 @@ async def plan_sequence_agent_task(payload: AgentPlanPayload, request: Request):
             router.valves.code_model,
         ]
         default_model = next((name for name in coder_choices if name in capable_names), default_model)
-    openclaw_ok = OPENCLAW_BRIDGE.available()[0]
+    # A damaged OpenClaw install (files missing) fails every step, so its steps are not planned then.
+    openclaw_ok = OPENCLAW_BRIDGE.available()[0] and not await asyncio.to_thread(OPENCLAW_BRIDGE.install_damaged)
     capabilities = await asyncio.to_thread(OPENCLAW_CAPABILITIES.get) if openclaw_ok else None
     try:
         # The planner makes a plan call and a fix-up call; each may take up to 600 s, or 900 s on a
